@@ -676,6 +676,8 @@ def _conditionsCharts(run: Any, tables: Mapping[str, pd.DataFrame]) -> str:
         if nightly.empty:
             continue
         strip = _Strip(run.plottedNights, height=130)
+        # The scale grows to hold the worst night: a value is never drawn at the edge as if it were there.
+        high = max(high, 1.08 * float(nightly.q75.max()))
         body = strip.frame(0, high, unit or "fraction")
         for row in nightly.itertuples():
             x = strip.x(nights.index(row.night) + 0.5)
@@ -1039,14 +1041,14 @@ def buildAgReport(
     from pfs.drp.qa.guiders.runPlotting import CAMERA_FIGURE_IN, FOCAL_PLANE_FIGURE_IN
 
     def figure(src: str, data: Callable[[], bytes | None], inches: tuple[float, float], alt: str) -> str:
-        """Return a figure of drp_qa's as an image linked to itself: held in the page, or asked for by it."""
-        if embed:
-            src = "data:image/png;base64," + base64.b64encode(data() or b"").decode("ascii")
+        """Return a figure of drp_qa's: held in the page, or asked for by it and linked to itself."""
         width, height = _figurePx(inches)
-        return (
-            f"<a class='camera' href='{src}'><img loading='lazy' width='{width}' height='{height}' "
-            f"alt='{alt}' src='{src}'></a>"
-        )
+        image = f"<img loading='lazy' width='{width}' height='{height}' alt='{alt}' src='{{src}}'>"
+        if embed:
+            # Held once, with no link: a browser will not open one to the image's own data.
+            held = "data:image/png;base64," + base64.b64encode(data() or b"").decode("ascii")
+            return f"<span class='camera'>{image.format(src=held)}</span>"
+        return f"<a class='camera' href='{src}'>{image.format(src=src)}</a>"
 
     focalPlane = figure(
         f"{agUrl}/focalPlane.png",

@@ -375,6 +375,31 @@ def testEveryChartOfPointsHasALegend():
     assert "key medianline" not in focus
 
 
+def testConditionsChartHoldsItsWorstNight():
+    """A night of seeing beyond the chart's usual scale is drawn where it is, not at the scale's edge."""
+    tables = agRunTables()
+    exposures = tables["exposures"]
+    first = exposures.taken_at.dt.normalize() == exposures.taken_at.dt.normalize().min()
+
+    def nightDots(worst):
+        seeing = pd.DataFrame(
+            {
+                "visit": exposures.pfs_visit_id,
+                "agcExposureId": exposures.agc_exposure_id,
+                "time": exposures.taken_at,
+                "value": np.where(first, 1.9, worst),
+            }
+        )
+        page = buildAgReport({**tables, "seeing": seeing}).html
+        chart = page[page.index("id='conditions'") :]
+        return [float(cy) for cy in re.findall(r"<circle class='pt night' cx='[\d.]+' cy='([\d.]+)'", chart)]
+
+    high, higher = nightDots(3.0), nightDots(4.0)
+    assert len(high) == 2 and high[1] < high[0]
+    # Negative control: clipped to a fixed scale, a night at 3″ and one at 4″ would be drawn at the same height.
+    assert higher[0] > high[0] and not np.isclose(higher[1] - higher[0], high[1] - high[0])
+
+
 def testACameraNotInUseIsNamedAndNotDrawn():
     report = buildAgReport(agRunTables(dead=(1,)))
 
@@ -390,7 +415,8 @@ def testACameraNotInUseIsNamedAndNotDrawn():
 def testAPageWrittenAsAFileHoldsItsFigures():
     report = buildAgReport(agRunTables(nights=1), runUrl="run31.html", agUrl="run31-ag.html", embed=True)
 
-    # The six detectors on the PFI, and each of the six cameras.
+    # The six detectors on the PFI, and each of the six cameras: each held once, and not linked to itself.
+    assert report.html.count("data:image/png;base64,") == 7
     assert report.html.count("src='data:image/png;base64,") == 7
     assert 'href="run31.html"' in report.html
     assert "<a href='run31-ag.html'>" in report.summary
