@@ -605,8 +605,11 @@ def testAFailureToMakeTheNightsTilesLeavesThemOut(monkeypatch):
 
 def testAgWindowIsTheRunTheVisitsAreIn():
     """The AG report covers the observing run of the latest visit, from the first visit's night on."""
+    from pfs.drp.qa.comparison.runs import loadPeriods
+
     cli = _cli()
-    run31 = (pd.Timestamp("2026-10-30 14:00"), pd.Timestamp("2026-12-01 14:00"))
+    # The run's last night is drp_qa's to say (its table of observing runs).
+    run31 = (pd.Timestamp("2026-10-30 14:00"), pd.Timestamp(loadPeriods()["run31"].end))
 
     assert cli.agWindow([pd.Timestamp("2026-10-30 21:00"), pd.Timestamp("2026-11-10 03:00")]) == run31
     # Visits from the run's pre-run period on: the pre-run is covered too, from the first visit's night.
