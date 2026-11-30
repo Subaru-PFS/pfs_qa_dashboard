@@ -318,6 +318,53 @@ def testASnapshotKeepsTheAgTables(tmp_path):
     assert agTables({"iqQaMetrics": pd.DataFrame({"visit": [1]})}) is None
 
 
+def testASnapshotKeepsTheRunBeforeApart(tmp_path):
+    """The run before is kept under its own names, and is not taken for the run."""
+    tables, earlier = agRunTables(nights=2), agRunTables(nights=1, seed=5)
+    writeSnapshot(
+        {"iqQaMetrics": pd.DataFrame({"visit": [1]}), **snapshotTables(tables, earlier)}, tmp_path, {}
+    )
+    read, _ = readSnapshot(tmp_path)
+
+    assert len(agTables(read)["exposures"]) == len(tables["exposures"])
+    assert len(agRun.previousAgTables(read)["exposures"]) == len(earlier["exposures"])
+    # Negative control: a snapshot of the run alone has no run before.
+    assert agRun.previousAgTables(snapshotTables(tables)) is None
+
+
+def testThePageSetsTheRunAgainstTheOneBefore():
+    """Given the run before, the page has a section against it, named as given, and serves its figure."""
+    cache = AgRunCache(
+        AgRunStore.fromTables(agRunTables(nights=1)),
+        previous=agRunTables(nights=1, seed=5),
+        runNames=("Run 31", "Run 30"),
+    )
+    cache.update()
+    page = cache.pageFor("ag")
+
+    assert "id='comparison'" in page and "src='/run/ag/comparison.png'" in page
+    section = page[page.index("id='comparison'") : page.index("id='states'")]
+    assert "<th scope='col'>Run 31</th><th scope='col'>Run 30</th>" in section
+    assert _fetch(_application(cache), "/run/ag/comparison.png").body[:4] == b"\x89PNG"
+    # Negative control: without it the page has no such section.
+    assert "id='comparison'" not in buildAgReport(agRunTables(nights=1)).html
+
+
+def testTheRunBeforeIsDrpQasToName():
+    """The run the visits are in and the one before it come from drp_qa's table of observing runs."""
+    cli = _cli()
+    run, earlier = cli.agRuns([pd.Timestamp("2026-11-10 03:00")])
+
+    assert (cli.runName(run), cli.runName(earlier)) == ("Run 31", "Run 30")
+    # A visit of the pre-run is of the same run.
+    assert cli.agRuns([pd.Timestamp("2026-10-25 15:00")])[0] == run
+    options = cli.agComparison([pd.Timestamp("2026-11-10 03:00")], {"exposures": pd.DataFrame({"a": [1]})})
+    assert options["runNames"] == ("Run 31", "Run 30")
+    # Negative control: outside every known period, or with nothing read, there is no comparison.
+    assert cli.agRuns([pd.Timestamp("2031-03-02 21:00")]) == (None, None) and cli.agRuns([]) == (None, None)
+    assert cli.agComparison([pd.Timestamp("2026-11-10 03:00")], None) == {}
+
+
 def testFlagHtmlLinksVisitsAndNotCounts():
     text = (
         "**AG1: no detections at all in 152000 consecutive AG exposures** from 2026-09-10 19:40 (visit 149951); "
@@ -335,7 +382,9 @@ def testFlagHtmlLinksVisitsAndNotCounts():
 
 def testPageShowsTheRunAsDrpQaReportsIt():
     tables = {**agRunTables(), **conditions(agRunTables())}
-    report = buildAgReport(tables, title="Run31 visit verdicts", source="the opdb, read {date}.")
+    report = buildAgReport(
+        tables, title="Run31 visit verdicts", source="the opdb, read {date}.", previous=agRunTables(seed=5)
+    )
     page = report.html
 
     assert 'data-page="ag"' in page and "Run31 visit verdicts</a>" in page
@@ -465,6 +514,9 @@ def testRoutesServeThePageItsStatusAndTheFigures():
     status = json.loads(_fetch(application, "/run/status").body)
     assert status["built"] == 1 and status["error"] is None
     assert _fetch(application, "/run/ag/focalPlane.png").body[:4] == b"\x89PNG"
+    # Negative control: with no run to set this one against, there is no such figure.
+    with pytest.raises(HTTPClientError):
+        _fetch(application, "/run/ag/comparison.png")
     figure = _fetch(application, "/run/ag/camera/AG4.png")
     assert figure.headers["Content-Type"] == "image/png" and figure.body[:4] == b"\x89PNG"
     # Negative control: a camera not in use, and one that does not exist, have none.

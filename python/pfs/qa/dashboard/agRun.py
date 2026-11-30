@@ -53,6 +53,7 @@ __all__ = [
     "buildNightTiles",
     "nightStart",
     "nightTables",
+    "previousAgTables",
     "snapshotTables",
 ]
 
@@ -70,6 +71,7 @@ _NIGHT_TILES = ("cameras", "error", "jitter", "matched", "notUsed")
 
 #: What a snapshot's AG tables are called: ``agRun-<table>``.
 _PREFIX = "agRun-"
+_PREVIOUS = "agPrev-"
 
 #: The tables of qadb's sky conditions the page shows, beside those of `readAgRun`.
 CONDITIONS = ("seeing", "transparency")
@@ -92,9 +94,25 @@ def nightStart(when: Any) -> pd.Timestamp:
     return (pd.Timestamp(when) - start).normalize() + start
 
 
-def snapshotTables(tables: Mapping[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
-    """Return the AG tables under the names a snapshot keeps them by (``agRun-<table>``)."""
-    return {f"{_PREFIX}{name}": frame for name, frame in tables.items()}
+def snapshotTables(
+    tables: Mapping[str, pd.DataFrame], previous: Mapping[str, pd.DataFrame] | None = None
+) -> dict[str, pd.DataFrame]:
+    """Return the AG tables under the names a snapshot keeps them by.
+
+    The run's are ``agRun-<table>``, and those of the run before it (``previous``, what the run is set
+    against) ``agPrev-<table>``.
+    """
+    kept = {f"{_PREFIX}{name}": frame for name, frame in tables.items()}
+    kept.update({f"{_PREVIOUS}{name}": frame for name, frame in (previous or {}).items()})
+    return kept
+
+
+def previousAgTables(tables: Mapping[str, pd.DataFrame]) -> dict[str, pd.DataFrame] | None:
+    """Return a snapshot's AG tables of the run before, by their own names, or None when it holds none."""
+    found = {
+        name.removeprefix(_PREVIOUS): frame for name, frame in tables.items() if name.startswith(_PREVIOUS)
+    }
+    return found if "exposures" in found else None
 
 
 def agTables(tables: Mapping[str, pd.DataFrame]) -> dict[str, pd.DataFrame] | None:
@@ -904,6 +922,9 @@ class AgReport:
     run, clusters, modelErrors
         The prepared run and its rejection clusters and position-model errors
         (`pfs.drp.qa.guiders.runAnalysis`); None for a run with no AG exposure.
+    comparison
+        The run and the one before it, as drp_qa's `compareRuns` takes them; None with no run to
+        set this one against.
     """
 
     html: str
@@ -911,6 +932,7 @@ class AgReport:
     run: Any = None
     clusters: pd.DataFrame | None = None
     modelErrors: pd.DataFrame | None = None
+    comparison: dict | None = None
     _images: dict[int, bytes] = field(default_factory=dict, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -929,6 +951,17 @@ class AgReport:
                     plotCamera, self.run, camera - 1, self.clusters, self.modelErrors
                 )
             return self._images[camera]
+
+    def comparisonPng(self) -> bytes | None:
+        """Return the figure of the run against the one before as PNG bytes, drawn once; None with no such run."""
+        from pfs.drp.qa.guiders.runPlotting import plotComparison
+
+        if self.comparison is None:
+            return None
+        with self._lock:
+            if -1 not in self._images:
+                self._images[-1] = _render(plotComparison, self.comparison)
+            return self._images[-1]
 
     def focalPlanePng(self) -> bytes | None:
         """Return the figure of the six detectors on the PFI as PNG bytes, drawn once; None when there is no run."""
@@ -983,6 +1016,8 @@ def buildAgReport(
     runUrl: str = "/run",
     agUrl: str = "/run/ag",
     embed: bool = False,
+    previous: Mapping[str, pd.DataFrame] | None = None,
+    runNames: tuple[str, str] = ("This run", "The run before"),
 ) -> AgReport:
     """Return the AG report of a run's tables: the page and the run report's block.
 
@@ -1002,6 +1037,11 @@ def buildAgReport(
     embed : `bool`
         Put the cameras' figures in the page itself, for a page written as a file; otherwise the
         page asks for ``<agUrl>/focalPlane.png`` and ``<agUrl>/camera/AG<n>.png`` (`agRoutes`).
+    previous : mapping, optional
+        The same tables of the run before (its ``grid`` is not needed): the page then sets this run
+        against it. Without them it has no such section.
+    runNames : (`str`, `str`)
+        What to call this run and the one before, where they are set side by side.
     """
     from pfs.drp.qa.guiders import runAnalysis
     from pfs.drp.qa.guiders.runPlotting import CAMERA_ORDER, GROUPS_NOTE, captions
@@ -1021,6 +1061,13 @@ def buildAgReport(
     summary = runAnalysis.runSummary(run, jitter)
     caption = captions(config)
     report = AgReport("", run=run, clusters=clusters, modelErrors=modelErrors)
+    if previous is not None and len(previous.get("exposures", [])):
+        earlier = runAnalysis.prepareRun({n: frame for n, frame in previous.items() if n not in CONDITIONS})
+        if len(earlier.plottedNights):
+            report.comparison = {
+                runNames[0]: (run, jitter),
+                runNames[1]: (earlier, runAnalysis.visitGuideErrors(earlier)),
+            }
 
     def flagList(chosen: list) -> str:
         if not chosen:
@@ -1038,7 +1085,7 @@ def buildAgReport(
             f"<details class='block' open{ident}><summary><h2>{heading}</h2></summary>{text}{body}</details>"
         )
 
-    from pfs.drp.qa.guiders.runPlotting import CAMERA_FIGURE_IN, FOCAL_PLANE_FIGURE_IN
+    from pfs.drp.qa.guiders.runPlotting import CAMERA_FIGURE_IN, COMPARISON_FIGURE_IN, FOCAL_PLANE_FIGURE_IN
 
     def figure(src: str, data: Callable[[], bytes | None], inches: tuple[float, float], alt: str) -> str:
         """Return a figure of drp_qa's: held in the page, or asked for by it and linked to itself."""
@@ -1056,6 +1103,29 @@ def buildAgReport(
         FOCAL_PLANE_FIGURE_IN,
         "The six AG detectors on the PFI",
     )
+    comparison = ""
+    if report.comparison is not None:
+        table = runAnalysis.compareRuns(report.comparison)
+        head = "".join(f"<th scope='col'>{html.escape(str(name))}</th>" for name in table.columns)
+        rows = "".join(
+            f"<tr><th scope='row'>{html.escape(str(label))}</th>"
+            + "".join(f"<td>{html.escape(str(value))}</td>" for value in row)
+            + "</tr>"
+            for label, row in table.iterrows()
+        )
+        comparison = section(
+            f"Against {html.escape(runNames[1])}",
+            "<div class='tablewrap'><table><thead><tr><th scope='col' class='l'></th>"
+            f"{head}</tr></thead><tbody>{rows}</tbody></table></div>"
+            + figure(
+                f"{agUrl}/comparison.png",
+                report.comparisonPng,
+                COMPARISON_FIGURE_IN,
+                f"{runNames[0]} against {runNames[1]}",
+            ),
+            caption["comparison"],
+            "comparison",
+        )
     cameras = []
     for cid in CAMERA_ORDER:
         own = [flag for flag in flags if flag.agc_camera_id == cid]
@@ -1087,6 +1157,7 @@ def buildAgReport(
     conditions = _conditionsCharts(run, tables)
     sections = [
         section("Flags", flagList(flags), anchor="flags"),
+        comparison,
         section(
             "Camera states",
             _statesChart(run, runAnalysis.stateShares(run), 12, 26, "Camera states per hour")
@@ -1264,7 +1335,7 @@ def agRoutes(cache: AgRunCache, mount: str = "/run/ag") -> list[tuple[str, type]
     """Return the Tornado routes of the AG page: the page, its live status, and each camera's figure.
 
     The page is served at ``mount``, and asks for ``status`` beside it (``/run/status`` for
-    ``/run/ag``), for ``<mount>/focalPlane.png`` and for ``<mount>/camera/AG<n>.png``. A figure is drawn on the request, off the
+    ``/run/ag``), for ``<mount>/focalPlane.png``, ``<mount>/comparison.png`` and ``<mount>/camera/AG<n>.png``. A figure is drawn on the request, off the
     event loop, and kept until the page is made again.
     """
     from concurrent.futures import ThreadPoolExecutor
@@ -1286,12 +1357,14 @@ def agRoutes(cache: AgRunCache, mount: str = "/run/ag") -> list[tuple[str, type]
             self.write(cache.status())
 
     class CameraHandler(RequestHandler):
-        async def get(self, camera: str | None = None) -> None:
+        async def get(self, camera: str) -> None:
             report = cache.report
             if report is None:
                 data = None
-            elif camera is None:
+            elif camera == "focalPlane":
                 data = await IOLoop.current().run_in_executor(pool, report.focalPlanePng)
+            elif camera == "comparison":
+                data = await IOLoop.current().run_in_executor(pool, report.comparisonPng)
             else:
                 data = await IOLoop.current().run_in_executor(pool, report.cameraPng, int(camera))
             if data is None:
@@ -1305,5 +1378,5 @@ def agRoutes(cache: AgRunCache, mount: str = "/run/ag") -> list[tuple[str, type]
         (re.escape(mount), PageHandler),
         (re.escape(mount.rsplit("/", 1)[0]) + "/status", StatusHandler),
         (re.escape(mount) + r"/camera/AG([1-6])\.png", CameraHandler),
-        (re.escape(mount) + r"/focalPlane\.png", CameraHandler),
+        (re.escape(mount) + r"/(focalPlane|comparison)\.png", CameraHandler),
     ]

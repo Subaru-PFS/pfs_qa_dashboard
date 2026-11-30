@@ -23,6 +23,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import re
 import time
 from collections.abc import Sequence
 from datetime import datetime
@@ -210,6 +211,67 @@ def agWindow(times, now=None):
     return max(nightStart(first), nightStart(last) - pd.Timedelta(days=45)), nightStart(last) + pd.Timedelta(
         days=1
     )
+
+
+def agRuns(times):
+    """Return ``(run, previous)``: the observing run the latest of ``times`` is in, and the run before it.
+
+    Both are periods of drp_qa's table (`pfs.drp.qa.comparison.runs`), a pre-run counting as its run; either
+    is None when the table has none.
+    """
+    import pandas as pd
+
+    from pfs.drp.qa.comparison.runs import loadPeriods, previousRun
+
+    span = pd.to_datetime(pd.Series(list(times) if times is not None else [], dtype="object")).dropna()
+    if span.empty:
+        return None, None
+    periods = loadPeriods()
+    current = [p for p in periods.values() if pd.Timestamp(p.start) <= span.max() <= pd.Timestamp(p.end)]
+    if not current:
+        return None, None
+    return periods[current[0].run], previousRun(periods, current[0])
+
+
+def runName(period) -> str:
+    """Return a run's name as the pages write it: ``Run 31`` for the period ``run31``."""
+    return re.sub(r"^run(\d+)$", r"Run \1", period.run)
+
+
+def agComparison(times, previous) -> dict:
+    """Return `pfs.qa.dashboard.agRun.buildAgReport`'s options for setting the run against the one before.
+
+    ``previous`` is the earlier run's AG tables (`readPreviousAgTables`, or a snapshot's); empty without
+    them, or when drp_qa's table does not say which run the visits are in.
+    """
+    run, earlier = agRuns(times)
+    if not previous or run is None or earlier is None:
+        return {}
+    return {"previous": previous, "runNames": (runName(run), runName(earlier))}
+
+
+def readPreviousAgTables(opdb, times):
+    """Read the AG tables of the run before the one ``times`` are in, for the AG report's comparison.
+
+    Its ``grid`` is left out (no position model is fitted to it). None when drp_qa's table names no such
+    run, or when the read fails (which is logged): the AG report then has no comparison.
+    """
+    from pfs.drp.qa.guiders.queries import AG_RUN_TABLES, readAgRun
+
+    _, earlier = agRuns(times)
+    if earlier is None:
+        return None
+    print(f"Reading the AG tables of {runName(earlier)}, to set this run against ...", flush=True)
+    start = time.monotonic()
+    try:
+        tables = readAgRun(
+            opdb, earlier.start, earlier.end, tables=[name for name in AG_RUN_TABLES if name != "grid"]
+        )
+    except Exception:
+        logging.getLogger(__name__).exception("Reading the AG tables of the run before failed; no comparison")
+        return None
+    print(f"{len(tables['exposures'])} AG exposures in {time.monotonic() - start:.0f} s", flush=True)
+    return tables
 
 
 def agReaders(opdb, qadb):
@@ -480,7 +542,14 @@ def serve(args: argparse.Namespace) -> None:
     import pandas as pd
     from tornado.web import Application
 
-    from pfs.qa.dashboard.agRun import AG_REFRESH, AgRunCache, AgRunStore, agRoutes, agTables
+    from pfs.qa.dashboard.agRun import (
+        AG_REFRESH,
+        AgRunCache,
+        AgRunStore,
+        agRoutes,
+        agTables,
+        previousAgTables,
+    )
     from pfs.qa.dashboard.live import QadbStore
     from pfs.qa.dashboard.nightReport import buildNightReport
     from pfs.qa.dashboard.qadbSource import readSnapshot
@@ -541,6 +610,7 @@ def serve(args: argparse.Namespace) -> None:
                 AgRunStore.fromTables(agTables(tables)),
                 title=args.title,
                 source=agSource(str(provenance.get("builtAt") or "")[:10] or None),
+                **agComparison(store.times["time"], previousAgTables(tables)),
             )
             agCache.update()
         cache = ReportCache(
@@ -649,8 +719,13 @@ def liveAgCache(args: argparse.Namespace, opdb, qadb, times):
     print(f"Reading the AG tables from {window[0]:%Y-%m-%d} on from the opdb ...", flush=True)
     start = time.monotonic()
     readRun, readConditions = agReaders(opdb, qadb)
+    # The run before is read once: it has ended, and only what this run is set against comes from it.
+    placed = times["time"] if len(times) else [datetime.now(HST).replace(tzinfo=None)]
     cache = AgRunCache(
-        AgRunStore(readRun, *window, readConditions=readConditions), title=args.title, source=agSource()
+        AgRunStore(readRun, *window, readConditions=readConditions),
+        title=args.title,
+        source=agSource(),
+        **agComparison(placed, readPreviousAgTables(opdb, placed)),
     )
     cache.poll()
     exposures = cache.store.tables.get("exposures", [])
@@ -723,7 +798,7 @@ def snapshot(args: argparse.Namespace) -> None:
             # The run's AG tables, for the AG report offline.
             agRead = readAgTables(opdb, qadb, tables["visitInfo"]["time"])
             if agRead:
-                tables.update(snapshotTables(agRead))
+                tables.update(snapshotTables(agRead, readPreviousAgTables(opdb, tables["visitInfo"]["time"])))
     provenance = qadbProvenance(
         f"{args.collection} (qadb snapshot)",
         builtAt=datetime.now(HST).isoformat(timespec="seconds"),
@@ -739,14 +814,14 @@ def snapshot(args: argparse.Namespace) -> None:
 
 def report(args: argparse.Namespace) -> None:
     """Write the report of the collection (``--collection``) or a snapshot (``--snapshot``) to ``--out``."""
-    from pfs.qa.dashboard.agRun import agTables, buildAgReport
+    from pfs.qa.dashboard.agRun import agTables, buildAgReport, previousAgTables
     from pfs.qa.dashboard.live import HST
     from pfs.qa.dashboard.runReport import buildReport, readVisitInfo, sourceText
 
     start = time.monotonic()
     info = None
     listing = normalValues = None
-    agRead, agReadOn = None, None
+    agRead, agReadOn, agOptions = None, None, {}
     if args.collection:
         from pfs.qa.dashboard.live import readCollection
 
@@ -757,6 +832,8 @@ def report(args: argparse.Namespace) -> None:
             if visits:
                 info = readVisitInfo(opdb, args.first_visit or visits[0], visits[-1])
                 agRead = readAgTables(opdb, qadb, info["time"])
+                if agRead:
+                    agOptions = agComparison(info["time"], readPreviousAgTables(opdb, info["time"]))
         listing, normalValues = calibSetInputs(
             opdb, qadb, args.collection, info["time"] if info is not None else None
         )
@@ -767,6 +844,8 @@ def report(args: argparse.Namespace) -> None:
         tables, provenance = readSnapshot(args.snapshot)
         source = snapshotSource(tables, provenance)
         agRead, agReadOn = agTables(tables), str(provenance.get("builtAt") or "")[:10] or None
+        if agRead and "visitInfo" in tables:
+            agOptions = agComparison(tables["visitInfo"]["time"], previousAgTables(tables))
     # The AG report is a page of its own beside the run report, which carries its summary and links to it.
     agPage = None
     if agRead:
@@ -777,6 +856,7 @@ def report(args: argparse.Namespace) -> None:
             runUrl=f"{args.name}.html",
             agUrl=f"{args.name}-ag.html",
             embed=True,
+            **agOptions,
         )
     made = buildReport(
         tables,

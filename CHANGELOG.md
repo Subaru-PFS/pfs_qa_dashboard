@@ -17,6 +17,8 @@ or the Python API.
     and each night's seeing and transparency from qadb.
   - The six detectors on the PFI (`/run/ag/focalPlane.png`) and a figure per camera
     (`/run/ag/camera/AG<n>.png`), both drp_qa's.
+  - The run set against the one before it: their key numbers side by side, and each night against the earlier
+    run at the same seeing (`/run/ag/comparison.png`). The earlier run's AG tables are read once at start.
   - drp_qa's caption on every section, and a legend on every chart.
 - **Auto-guiding on the run report** (INSTRM-3073): `/run` carries a block of the headline numbers and the
   faults, linking to the AG report.

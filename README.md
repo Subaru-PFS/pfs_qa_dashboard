@@ -112,6 +112,11 @@ and one is under way, and red when none is. A connection that is not answered is
 (`PGCONNECT_TIMEOUT`, when not already set); a query that hangs on an open connection is not interrupted, and the
 server may then need restarting.
 
+**Restart the server for a new observing run.** The AG report, the run report's Auto-guiding block and the
+night page's AG tiles cover the run the latest visit was in when the server started, and read nothing past that
+run's end: a server left running into the next run goes on showing the old one. To keep a finished run's
+pages, write them out with `report` (or keep a `snapshot`) before the next run begins.
+
 ## Offline: a file, or a snapshot
 
 ```bash
@@ -129,7 +134,9 @@ python bin/qaDashboard.py report --snapshot <dir> --out <dir>
 `report` writes the run report and, with the opdb or a snapshot that holds the AG tables, the AG report beside it
 (`<name>-ag.html`, its cameras' figures inside it); both fetch nothing (no live script). A snapshot made with the
 opdb keeps the run's AG tables (`agRun-*.parquet`, about 65 MB for a run of 60,000 AG exposures) and qadb's
-seeing and transparency, so `serve --snapshot` has the AG page too. A snapshot keeps the gate's verdicts
+seeing and transparency, so `serve --snapshot` has the AG page too. The AG report sets the run against the one
+before it (drp_qa's table of observing runs says which): that run's AG tables are read once, when the server
+starts or the report or snapshot is made (`agPrev-*.parquet` in a snapshot). A snapshot keeps the gate's verdicts
 (`qaGate.parquet`); one written before the dashboard read the gate is refused — write it again. A run judged after
 the fact is loaded into a qadb first (drp_qa's `bin.src/loadQadb.py`; a local copy will do). The report is made
 for any collection in qadb: the live one (`qaActor/reductions`) or a redone run's.
