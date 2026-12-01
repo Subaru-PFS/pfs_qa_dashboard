@@ -231,13 +231,15 @@ def pages(
     readSeeing=None,
     readListing=None,
     readNormalValues=None,
+    readProfiles=None,
 ) -> dict:
     """Return the pages a `ReportCache` builds: the night page (``/``) and the run report (``/run``).
 
     ``readTransparency(first, last)`` and ``readSeeing(first, last)`` read the night's AG transparency and
     seeing from qadb for the night page's Conditions tile; None (a snapshot, or no live qadb) omits that metric.
     ``readListing(start, end)`` and ``readNormalValues()`` feed the run report's calibration-set section, read
-    each build so it stays current; None omits it.
+    each build so it stays current; None omits it. ``readProfiles()`` feeds its section on the fiber profiles
+    in use, likewise.
     """
     from pfs.qa.dashboard.nightReport import buildNightReport
     from pfs.qa.dashboard.runReport import buildReport
@@ -260,6 +262,7 @@ def pages(
                 "source": source,
                 "readListing": readListing,
                 "readNormalValues": readNormalValues,
+                "readProfiles": readProfiles,
             },
         ),
     }
@@ -415,6 +418,7 @@ def serve(args: argparse.Namespace) -> None:
         from pfs.drp.qa.qadb.reader import readNormalValues as readNormalValuesDb
         from pfs.qa.dashboard.agConditions import readSeeing as readSeeingDb
         from pfs.qa.dashboard.agConditions import readTransparency as readTransparencyDb
+        from pfs.qa.dashboard.fiberProfiles import readProfiles as readProfilesDb
 
         qadb, opdb = connect(args)
         store = QadbStore.fromQadb(qadb, args.collection, args.first_visit, args.last_visit)
@@ -429,12 +433,17 @@ def serve(args: argparse.Namespace) -> None:
         )
         # The set section needs the opdb listing, so without an opdb neither reader is used.
         readNormalValues = None if opdb is None else (lambda: readNormalValuesDb(qadb, args.collection))
+        readProfiles = lambda: readProfilesDb(  # noqa: E731
+            qadb, args.collection, args.first_visit, args.last_visit
+        )
         source = sourceText(args.collection, opdb is not None)
         cache = ReportCache(
             store,
             readInfo,
             firstVisit=args.first_visit or None,
-            pages=pages(args, source, readTransparency, readSeeing, readListing, readNormalValues),
+            pages=pages(
+                args, source, readTransparency, readSeeing, readListing, readNormalValues, readProfiles
+            ),
         )
         cache.update()
         # The databases are read on a thread of the cache's own from here on: a browser gets the last
@@ -591,8 +600,9 @@ def report(args: argparse.Namespace) -> None:
 
     start = time.monotonic()
     info = None
-    listing = normalValues = None
+    listing = normalValues = readProfiles = None
     if args.collection:
+        from pfs.qa.dashboard.fiberProfiles import readProfiles as readProfilesDb
         from pfs.qa.dashboard.live import readCollection
 
         qadb, opdb = connect(args)
@@ -604,6 +614,9 @@ def report(args: argparse.Namespace) -> None:
         listing, normalValues = calibSetInputs(
             opdb, qadb, args.collection, info["time"] if info is not None else None
         )
+        readProfiles = lambda: readProfilesDb(  # noqa: E731
+            qadb, args.collection, args.first_visit, args.last_visit
+        )
         source = sourceText(args.collection, opdb is not None, f"{datetime.now(HST):%Y-%m-%d}")
     else:
         from pfs.qa.dashboard.qadbSource import readSnapshot
@@ -611,7 +624,12 @@ def report(args: argparse.Namespace) -> None:
         tables, provenance = readSnapshot(args.snapshot)
         source = snapshotSource(tables, provenance)
     made = buildReport(
-        tables, info=info, listing=listing, normalValues=normalValues, **reportOptions(args, source)
+        tables,
+        info=info,
+        listing=listing,
+        normalValues=normalValues,
+        readProfiles=readProfiles,
+        **reportOptions(args, source),
     )
     args.out.mkdir(parents=True, exist_ok=True)
     page = args.out / f"{args.name}.html"
