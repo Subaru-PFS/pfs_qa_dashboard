@@ -12,7 +12,7 @@ or the Python API.
 
 - **The AG report, `/run/ag`** (INSTRM-3073): drp_qa's end-of-run AG report as a page. Needs the opdb
   (`--opdb-host`) or a snapshot made with it, and drp_qa 0.19.0.
-  - Key numbers and flags first.
+  - Key numbers and flags first; the guide error and its jitter as a median with the middle half of the visits.
   - Camera states, each science visit's guide error (a point links to its `/visit/<n>`), focus, acquisition,
     and each night's seeing and transparency from qadb.
   - The six detectors on the PFI (`/run/ag/focalPlane.png`) and a figure per camera

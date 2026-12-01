@@ -751,6 +751,11 @@ def _tiles(
         gap = " " if unit.startswith(" ") else ""
         return f"{number}{gap}<span class='unit'>{unit.strip()}</span>"
 
+    def middleHalf(values: dict, name: str) -> str:
+        """Say where the middle half of the visits lie: between the quartiles of their values."""
+        low, high = _number(values[f"{name}25"], 2), _number(values[f"{name}75"], 2)
+        return f"half of the visits between <b>{low}″</b> and <b>{high}″</b>"
+
     def medianOf(count: int) -> str:
         """Say what a tile's value is the median of: the visits, one value each, and how many there were."""
         return f"median of {count:,} visit{'' if count == 1 else 's'}"
@@ -772,11 +777,12 @@ def _tiles(
             value(_number(error["size"], 2), "″"),
             [
                 f"<b>{_number(error['size'] / _PIXEL_ARCSEC, 1)}</b> AG pixels",
+                middleHalf(error, "size"),
                 f"95% of visits under <b>{_number(error['size95'], 2)}″</b>",
             ],
             "The RMS of a science visit's guide offsets on the sky (ΔRA and ΔDec together) in the AG exposures "
-            "taken with the shutters open, one value a visit: the median of those values, and the value 95% of "
-            "visits are under.",
+            "taken with the shutters open, one value a visit: the median of those values, the quartiles the "
+            "middle half of the visits lie between, and the value 95% of visits are under.",
             of=medianOf(summary["measuredVisits"]),
         )
         tiles["jitter"] = tile(
@@ -784,11 +790,12 @@ def _tiles(
             value(_number(error["jitter"], 2), "″"),
             [
                 f"<b>{_number(error['jitter'] / _PIXEL_ARCSEC, 1)}</b> AG pixels",
+                middleHalf(error, "jitter"),
                 f"95% of visits under <b>{_number(error['jitter95'], 2)}″</b>",
             ],
             "How much a science visit's guide offset on the sky moves from one AG exposure to the next, with "
-            "the shutters open, one value a visit: the median of those values, and the value 95% of visits are "
-            "under.",
+            "the shutters open, one value a visit: the median of those values, the quartiles the middle half of "
+            "the visits lie between, and the value 95% of visits are under.",
             of=medianOf(summary["measuredVisits"]),
         )
     if np.isfinite(matched["median"]):

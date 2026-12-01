@@ -609,6 +609,20 @@ def testEachPageShowsItsTiles():
     assert "matched" not in tileNames(buildAgReport(older).html)
 
 
+def testGuideErrorTilesGiveTheMiddleHalfOfTheVisits():
+    """The guide error and its jitter are shown as a median between its quartiles, with the 95th percentile beyond."""
+    page = buildAgReport(agRunTables()).html
+
+    for name in ("error", "jitter"):
+        tile = page[page.index(f"data-tile='{name}'") :]
+        tile = tile[: tile.index("</div>")]
+        low, high, most = (float(value) for value in re.findall(r"<b>([\d.]+)″</b>", tile))
+        assert low <= tileValue(page, name) <= high <= most
+    # Negative control: a tile that is one number, such as the cameras in use, has no such range.
+    cameras = page[page.index("data-tile='cameras'") :]
+    assert not re.findall(r"<b>([\d.]+)″</b>", cameras[: cameras.index("</div>")])
+
+
 def testAReadWithNoShutterTimesShowsNoGuideError():
     """A snapshot made before the shutter times were read still makes its page, without a guide error."""
     older = agRunTables()
