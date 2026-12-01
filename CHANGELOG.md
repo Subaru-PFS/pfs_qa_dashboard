@@ -8,7 +8,7 @@ or the Python API.
 
 ## [Unreleased]
 
-## [0.19.0] - 2026-11-30
+## [0.19.0] - 2026-12-01
 
 ### Changed
 
