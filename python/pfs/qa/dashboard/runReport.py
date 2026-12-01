@@ -44,7 +44,7 @@ import numpy as np
 import pandas as pd
 
 from pfs.drp.qa.comparison.classify import shakaLabel, shakaOf
-from pfs.drp.qa.metrics.registry import CHECKS, FIXED, specFor
+from pfs.drp.qa.metrics.registry import CHECKS, FIXED, RELATIVE, specFor
 from pfs.qa.dashboard.live import GATE, HST, LAST_VISIT
 
 __all__ = [
@@ -240,12 +240,18 @@ def checkNotes() -> list[str]:
                 if check.arms
                 else ""
             )
+            unit = _unit(specFor(check.metrics[0]).units)
             if check.kind == FIXED:
-                unit = _unit(specFor(check.metrics[0]).units)
                 limits = f"WARN at {check.warn:g}{unit}, FAIL at {check.fail:g}{unit}"
-            else:
+            elif check.kind == RELATIVE:
                 limits = (
                     f"WARN at {check.warn:g}%, FAIL at {check.fail:g}% from the {check.by[0]}'s normal value"
+                )
+            else:
+                # A difference check: its limits are in the metric's own units from the normal value.
+                limits = (
+                    f"WARN at {check.warn:g}{unit}, FAIL at {check.fail:g}{unit} from the {check.by[0]}'s"
+                    " normal value"
                 )
             rules.append(f"{html.escape(check.title)}{arms}: {limits}")
         if rules:
@@ -1139,6 +1145,7 @@ def renderPage(
     calibDriftSm: str = "",
     calibDriftArm: str = "",
     calibSet: str = "",
+    fiberProfiles: str = "",
 ) -> str:
     """Return the report as one HTML document, with its styles, charts and script inline.
 
@@ -1299,6 +1306,7 @@ def renderPage(
         "{{CLOCK_SCRIPT}}": _clockScript(),
         "{{SUMMARY}}": "\n".join(summary),
         "{{CALIB_SET}}": calibSet,
+        "{{FIBER_PROFILES}}": fiberProfiles,
         "{{CALIB_DRIFT_SM}}": calibDriftSm,
         "{{CALIB_DRIFT_ARM}}": calibDriftArm,
         "{{OFFSETS}}": offsetsHtml,
@@ -1351,6 +1359,7 @@ def buildReport(
     normalValues: pd.DataFrame | None = None,
     readListing: Callable[[Any, Any], pd.DataFrame] | None = None,
     readNormalValues: Callable[[], pd.DataFrame] | None = None,
+    readProfiles: Callable[[], tuple[pd.DataFrame, pd.DataFrame]] | None = None,
 ) -> Report:
     """Return the report of what a qadb read holds: its gate verdicts, by image and visit, and the page.
 
@@ -1376,6 +1385,10 @@ def buildReport(
         set section stays current (a later rebuild set, newly-accepted normal values) without a
         restart; ``start``/``end`` span the run of ``info``'s visit times. When given they supersede
         the ``listing``/``normalValues`` frames, which stay for one-shot callers (a report, the tests).
+    readProfiles : callable, optional
+        ``readProfiles()``, the ``fiberProfiles`` calibration's numbers in qadb
+        (`pfs.qa.dashboard.fiberProfiles.readProfiles`), read each build for the section on the
+        fiber profiles in use; None omits that section, as for a snapshot.
     """
     offsets = _calibrationOffsets(tables)  # shared by measure (science) and calibrationDrift (calibs)
     images = measure(tables, offsets=offsets)
@@ -1399,8 +1412,34 @@ def buildReport(
         calibDriftSm=calibDriftSection(drift, activeNight=latest, by="spectrograph", highlight="latest"),
         calibDriftArm=calibDriftSection(drift, activeNight=latest, by="arm", highlight="latest"),
         calibSet=_calibSetSection(listing, tables, normalValues),
+        fiberProfiles=_fiberProfilesSection(readProfiles),
     )
     return Report(images, visits, page)
+
+
+def _fiberProfilesSection(readProfiles: Callable[[], tuple[pd.DataFrame, pd.DataFrame]] | None) -> str:
+    """Return the section on the fiber profiles in use, or ``""`` without a reader or on failure.
+
+    Imported lazily (drawing pulls in matplotlib). A read that fails is one logged line, not a traceback:
+    a qadb from before the calibration's tables has none to read, on every build. Any other failure is
+    logged whole. Either way the section is omitted, so it never blanks the page.
+    """
+    if readProfiles is None:
+        return ""
+    try:
+        metrics, fibers = readProfiles()
+    except Exception as error:
+        _log.warning(
+            "Reading the fiber profiles failed; omitting the section: %s", str(error).splitlines()[0]
+        )
+        return ""
+    try:
+        from pfs.qa.dashboard.fiberProfiles import renderProfiles
+
+        return renderProfiles(metrics, fibers)
+    except Exception:
+        _log.exception("Building the fiber-profiles section failed; omitting it")
+        return ""
 
 
 def _calibSetSection(

@@ -8,6 +8,26 @@ or the Python API.
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-01
+
+### Added
+
+- **The run report shows the fiber profiles in use** (PIPE2D-2039): a section draws, for the `fiberProfiles`
+  calibration each detector's latest quartz measured, every fiber's wing light above its slit neighbors
+  along the slits, one panel per arm (drp_qa's `plotWingExcess`), with measured profiles and copies marked
+  apart over drp_qa's limit of 0.01 and counted in the heading. When the run changed calibration, the fibers
+  that were already over the limit in the one before are ringed. It names the calibration's Butler RUNs and
+  the quartzes that measured them. Read from qadb's `fiber_profiles_qa` and `fiber_profiles_qa_fiber` on
+  each build (`serve` and `report` with `--collection`; a snapshot has no section), so it needs
+  `spt_qa_database` revision `26b384a2aeac` (0.9.0) and drp_qa from 0.22.0; on a qadb without
+  them the section is left out and one line is logged. The figure is a PNG embedded in the page.
+
+### Changed
+
+- **The run report's list of checks gives a difference check's limits in the metric's units** (PIPE2D-2039):
+  drp_qa's new kind of check has its limits in the metric's own units from the camera's normal value (the
+  fiber profiles' wing fraction); it was worded as a percentage, as a relative check is.
+
 ## [0.19.0] - 2026-12-01
 
 ### Changed

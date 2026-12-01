@@ -23,7 +23,11 @@ three share one stylesheet (`data/theme.css`). A visit takes the worst verdict a
   lists the gate's checks and their limits (`pfs.drp.qa.metrics.registry.CHECKS`) and draws the science checks'
   limits beside what was measured: the offsets from the calibration in x (traces) and y (the sky species furthest
   off), and the sky-line residual after the visit's adjustment, in km/s on the arm's best-measured species (OH on
-  r, n and m; [O I] on b), with the dispersion at those lines (`data/kmsPerPixel.csv`).
+  r, n and m; [O I] on b), with the dispersion at those lines (`data/kmsPerPixel.csv`). With a live qadb it
+  also shows the **fiber profiles in use**: for the `fiberProfiles` calibration each detector's latest quartz
+  measured, every fiber's wing light above its slit neighbors along the slits, one panel per arm, with the
+  measured profiles and the copies over drp_qa's limit marked apart (`pfs.qa.dashboard.fiberProfiles`, drawn
+  by drp_qa's `plotWingExcess` from qadb's `fiber_profiles_qa` and `fiber_profiles_qa_fiber`).
 
 - **The per-visit page** (`/visit/<n>`) — one visit over all its detectors: the header (time, exposure, kind and
   lamp, IIC sequence and how it ended, overall verdict), each detector's verdict and the gate's reason, a metric ×
