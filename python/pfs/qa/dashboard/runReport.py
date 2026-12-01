@@ -44,7 +44,7 @@ import numpy as np
 import pandas as pd
 
 from pfs.drp.qa.comparison.classify import shakaLabel, shakaOf
-from pfs.drp.qa.metrics.registry import CHECKS, FIXED, specFor
+from pfs.drp.qa.metrics.registry import CHECKS, FIXED, RELATIVE, specFor
 from pfs.qa.dashboard.live import GATE, HST, LAST_VISIT
 
 __all__ = [
@@ -240,12 +240,18 @@ def checkNotes() -> list[str]:
                 if check.arms
                 else ""
             )
+            unit = _unit(specFor(check.metrics[0]).units)
             if check.kind == FIXED:
-                unit = _unit(specFor(check.metrics[0]).units)
                 limits = f"WARN at {check.warn:g}{unit}, FAIL at {check.fail:g}{unit}"
-            else:
+            elif check.kind == RELATIVE:
                 limits = (
                     f"WARN at {check.warn:g}%, FAIL at {check.fail:g}% from the {check.by[0]}'s normal value"
+                )
+            else:
+                # A difference check: its limits are in the metric's own units from the normal value.
+                limits = (
+                    f"WARN at {check.warn:g}{unit}, FAIL at {check.fail:g}{unit} from the {check.by[0]}'s"
+                    " normal value"
                 )
             rules.append(f"{html.escape(check.title)}{arms}: {limits}")
         if rules:

@@ -983,3 +983,18 @@ def testNightRouteServesAPastNight(tmp_path, monkeypatch):
     assert "Night of 2026-11-04" in earlier and "const DATA = [[1," in earlier
     # Negative control: the earlier night's page holds its own visit only, not the later night's.
     assert "[[2," not in earlier and "2026-11-05 23:00" not in earlier
+
+
+def testCheckNotesGiveADifferenceChecksLimitsInTheMetricsUnits(monkeypatch):
+    """A check against a normal value in the metric's own units is not listed as a percentage."""
+    width = registry.Check(
+        "w", "a width", ("medFwhm",), ("quartz",), 3.0, 5.0, kind=registry.RELATIVE, by=("camera",)
+    )
+    rise = registry.Check(
+        "d", "a rise", ("medFwhm",), ("quartz",), 0.008, 0.015, kind="difference", by=("camera",)
+    )
+    monkeypatch.setattr(runReport, "CHECKS", {"w": width, "d": rise})
+    (quartz,) = [item for item in runReport.checkNotes() if "a rise" in item]
+    assert "WARN at 0.008 px, FAIL at 0.015 px from the camera" in quartz
+    # Negative control: the relative check beside it stays a percentage, and the rise is not one.
+    assert "WARN at 3%, FAIL at 5% from the camera" in quartz and "0.008%" not in quartz
