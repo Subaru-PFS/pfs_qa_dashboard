@@ -243,7 +243,7 @@ def _feedRows(visits: pd.DataFrame) -> str:
 
 
 def _flaggedText(flagged: str) -> str:
-    names = {"W": "WARN", "F": "FAIL"}
+    names = {"W": "WARN", "F": "FAIL", "R": REDUCE_FAILED}
     parts = flagged.split()
     return ", ".join(
         f"{cam} {names.get(letter, letter)}" for cam, letter in zip(parts[::2], parts[1::2], strict=True)

@@ -69,9 +69,10 @@ __all__ = [
     "worst",
 ]
 
-#: A visit whose reduceExposure failed, so QA never ran (drp_qa's ``markReduceFailed`` wrote this verdict to
-#: ``qa_gate`` for each exposed detector). A judged verdict, not an awaiting/no-result state, so such a visit
-#: reads as a failure rather than as still on its way.
+#: A detector of a visit whose reduceExposure failed, with nothing for QA to judge (drp_qa's
+#: ``markReduceFailed`` wrote this verdict to ``qa_gate``; a detector the reduction did finish has its own
+#: verdict instead). A judged verdict, not an awaiting/no-result state, so such a visit reads as a failure
+#: rather than as still on its way.
 REDUCE_FAILED = "REDUCE FAILED"
 
 #: Verdicts, worst last. REDUCE FAILED (reduceExposure crashed) outranks a QA FAIL: there is no data to judge.
@@ -617,10 +618,13 @@ def visitTable(
             if reason
         )
         arms = "".join(sorted(set(group["arm"]), key=lambda arm: ARMS.find(arm) % (len(ARMS) + 1)))
+        # A detector marked REDUCE FAILED has no frame type, so the judged detectors say what the visit
+        # is, however many are marked.
+        judged = group[group["status"] != REDUCE_FAILED]
         rows.append(
             {
                 "visit": int(visit),
-                "kind": group["kind"].mode().iloc[0],
+                "kind": (judged if len(judged) else group)["kind"].mode().iloc[0],
                 "lamp": _first(group["lamp"]),
                 "illumination": _first(group["illumination"]),
                 "arms": arms,

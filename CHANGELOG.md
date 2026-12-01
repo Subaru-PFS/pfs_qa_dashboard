@@ -8,6 +8,22 @@ or the Python API.
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-01
+
+### Changed
+
+- **A partly failed visit shows its judged detectors** (INSTRM-3124): the qaActor now runs QA on a visit
+  whose reduction failed, so a visit can hold `REDUCE FAILED` detectors beside judged ones. The per-visit
+  page's "Reduction failed" banner then names the marked detectors, and the metric grid, species table and
+  plot sections show the others; they were hidden whenever any detector was marked. With every detector
+  marked the page keeps its layout. The visit's kind comes from its judged detectors (a marked one has no
+  frame type, so a mostly failed science visit read as unclassified), and the run report's legend says so.
+
+### Fixed
+
+- **The night page spells out `REDUCE FAILED` in a visit's flagged detectors** (INSTRM-3124): the feed and
+  the not-pass table showed `b1 R`.
+
 ## [0.18.0] - 2026-11-23
 
 ### Added
