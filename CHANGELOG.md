@@ -20,6 +20,12 @@ or the Python API.
   `spt_qa_database` revision `26b384a2aeac` and the drp_qa release that loads the tables; on a qadb without
   them the section is left out and one line is logged. The figure is a PNG embedded in the page.
 
+### Changed
+
+- **The run report's list of checks gives a difference check's limits in the metric's units** (PIPE2D-2039):
+  drp_qa's new kind of check has its limits in the metric's own units from the camera's normal value (the
+  fiber profiles' wing fraction); it was worded as a percentage, as a relative check is.
+
 ## [0.19.0] - 2026-12-01
 
 ### Changed
