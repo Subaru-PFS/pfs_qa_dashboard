@@ -6,7 +6,7 @@ import re
 from test_nightReport import _info
 from test_runReport import _science, _tables
 
-from pfs.qa.dashboard.nightReport import buildNightReport
+from pfs.qa.dashboard.nightReport import _flaggedText, buildNightReport
 from pfs.qa.dashboard.runReport import (
     REDUCE_FAILED,
     STATUS_RANK,
@@ -92,28 +92,83 @@ def testVisitPageShowsAnErrorBannerAndNoEmptyPlots():
     assert "block error" not in okPage and "class='residuals'" in okPage
 
 
+def _marked(tables, camera):
+    """Return ``tables`` with ``camera`` as the marker leaves it: a gate row and no measurements."""
+    arm, spectrograph = camera[0], int(camera[1])
+    out = {}
+    for name, frame in tables.items():
+        here = (frame["arm"] == arm) & (frame["spectrograph"] == spectrograph)
+        out[name] = frame if name == "qaGate" else frame[~here].reset_index(drop=True)
+    return out
+
+
+#: A marked detector's gate row, as `markReduceFailed` writes it: no frame type.
+_MARKER = {"gate": _FAILED, "frameType": None}
+
+
 def testAPartlyFailedVisitShowsTheBannerAndTheJudgedDetectors():
-    # The reduction failed after r1 was reduced: r1 is judged, b1 keeps the marker.
-    tables = _tables(
-        (7, "r1", "science", _science(), {"gate": ("PASS", "")}),
-        (7, "b1", "science", _science(), {"gate": _FAILED}),
+    # The reduction failed after r1 was reduced: r1 is judged, r2 keeps the marker.
+    tables = _marked(
+        _tables(
+            (7, "r1", "science", _science(heldBack=0.1), {"gate": ("PASS", "")}),
+            (7, "r2", "science", _science(), _MARKER),
+        ),
+        "r2",
     )
     page = buildVisitPage(tables, _info([7], ["2026-11-04 22:00"]), 7, residuals=True, extraction=True)
     # The banner names the marked detector only, and the visit still reads REDUCE FAILED (its worst).
-    assert "data-reduce-failed='b1'" in page and "chip verdict redfail" in page
-    # The judged detector keeps its sections and its link; the marked one has no plot to link to.
-    assert "class='residuals'" in page and "class='extraction'" in page
-    assert "href='#resid-r1'" in page and "href='#resid-b1'" not in page
+    assert "data-reduce-failed='r2'" in page and "chip verdict redfail" in page
+    # The judged detector has its plots, its grid column and its link; the marked one has none of them.
+    for present in ("id='resid-r1'", "id='extract-r1'", "class='camhead'>r1", "href='#resid-r1'"):
+        assert present in page, present
+    for absent in ("id='resid-r2'", "id='extract-r2'", "class='camhead'>r2", "href='#resid-r2'"):
+        assert absent not in page, absent
     # Negative control: with every detector marked, the sections are suppressed and both are named.
-    allFailed = _tables(
-        (7, "r1", "science", _science(), {"gate": _FAILED}),
-        (7, "b1", "science", _science(), {"gate": _FAILED}),
-    )
+    allFailed = _tables((7, "r1", "science", _science(), _MARKER), (7, "r2", "science", _science(), _MARKER))
     failedPage = buildVisitPage(
         allFailed, _info([7], ["2026-11-04 22:00"]), 7, residuals=True, extraction=True
     )
-    assert "data-reduce-failed='b1 r1'" in failedPage
-    assert "class='residuals'" not in failedPage and "href='#resid-r1'" not in failedPage
+    assert "data-reduce-failed='r1 r2'" in failedPage
+    assert "id='resid-r1'" not in failedPage and "class='camhead'>r1" not in failedPage
+
+
+def testAMarkedDetectorsEarlierNumbersStayOffTheSpeciesTable():
+    # A re-reduction that fails leaves r2's numbers from the earlier one in the store: not this visit's.
+    tables = _tables(
+        (7, "r1", "science", _science(heldBack=0.1), {"gate": ("PASS", "")}),
+        (7, "r2", "science", _science(heldBack=0.2), _MARKER),
+    )
+    page = buildVisitPage(tables, _info([7], ["2026-11-04 22:00"]), 7)
+    species = page[page.index("class='block species'") :]
+    species = species[: species.index("</section>")]
+    assert "<th scope='row'>r1</th>" in species and "<th scope='row'>r2</th>" not in species
+    # Negative control: judged, r2 is on the table.
+    judged = _tables(
+        (7, "r1", "science", _science(heldBack=0.1), {"gate": ("PASS", "")}),
+        (7, "r2", "science", _science(heldBack=0.2), {"gate": ("PASS", "")}),
+    )
+    judgedPage = buildVisitPage(judged, _info([7], ["2026-11-04 22:00"]), 7)
+    assert "<th scope='row'>r2</th>" in judgedPage[judgedPage.index("class='block species'") :]
+
+
+def testAMostlyFailedVisitKeepsTheKindOfItsJudgedDetector():
+    # One judged science detector beside three marked ones (no frame type, no measurements).
+    images = [(7, "r1", "science", _science(), {"gate": ("PASS", "")})]
+    images += [(7, camera, "science", _science(), _MARKER) for camera in ("b1", "n1", "r2")]
+    tables = _tables(*images)
+    for camera in ("b1", "n1", "r2"):
+        tables = _marked(tables, camera)
+    visit = visitTable(imageTable(tables)).set_index("visit").loc[7]
+    assert visit["kind"] == "science" and visit["status"] == REDUCE_FAILED
+    # Negative control: the marked detectors alone give no kind, which is why the judged one decides.
+    onlyMarked = _marked(_tables((8, "b1", "science", _science(), _MARKER)), "b1")
+    assert visitTable(imageTable(onlyMarked)).set_index("visit").loc[8, "kind"] != "science"
+
+
+def testTheNightPageSpellsOutAMarkedDetector():
+    assert _flaggedText("b1 R r1 W") == f"b1 {REDUCE_FAILED}, r1 WARN"
+    # Negative control: the bare letter is not what a reader sees.
+    assert "b1 R," not in _flaggedText("b1 R r1 W")
 
 
 def testTheReasonReachesThePerVisitTables():

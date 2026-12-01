@@ -312,7 +312,7 @@ def _reduceFailedBanner(perCam: pd.DataFrame) -> str:
         text = (
             f"reduceExposure failed for this visit. {len(failed)} of {len(perCam)} detectors "
             f"({html.escape(', '.join(cameras))}) are marked REDUCE FAILED and have no measurements; the "
-            "others were judged and are shown below."
+            "others are shown below."
         )
     return (
         f"<section class='block error' data-reduce-failed='{html.escape(' '.join(cameras))}'>"
@@ -339,7 +339,8 @@ def _detectorTable(perCam: pd.DataFrame, residuals: bool = False) -> str:
             f"<td class='l'>{html.escape(str(row.frameType)) if isinstance(row.frameType, str) else '–'}</td>"
             f"<td class='l why'>{reason or '–'}</td></tr>"
         )
-    jump = " Each detector links to its residual plot below." if residuals else ""
+    which = "judged detector" if (perCam["status"] == REDUCE_FAILED).any() else "detector"
+    jump = f" Each {which} links to its residual plot below." if residuals else ""
     return (
         "<section class='block'><h2>Detectors</h2>"
         f"<p>Each detector's verdict and the gate's reason, as stored in qadb.{jump}</p>"
@@ -384,8 +385,12 @@ def _grid(perCam: pd.DataFrame) -> str:
 _SPECIES = {**SPECIES_LABEL, "O2": "O₂", "NaI": "Na I", "NeI": "Ne I", "ArI": "Ar I", "KrI": "Kr I"}
 
 
-def _speciesSection(tables: Any) -> str:
-    """Return the held-back sky-line residual after the visit's adjustment, per detector and species (km/s)."""
+def _speciesSection(tables: Any, cameras: Any) -> str:
+    """Return the held-back sky-line residual after the visit's adjustment, per detector and species (km/s).
+
+    Only for ``cameras``, the judged detectors: one marked REDUCE FAILED can still hold numbers from an
+    earlier reduction, which are not this visit's result.
+    """
     offsets = _calibrationOffsets(tables)
     if offsets.empty:
         return ""
@@ -393,6 +398,7 @@ def _speciesSection(tables: Any) -> str:
         (offsets["reference"] == "visit")
         & (offsets["statusType"] == "RESERVED")
         & (offsets["metric"] == "medianDeltaY")
+        & offsets["camera"].isin(set(cameras))
     ]
     scale = kmsPerPixel().rename(columns={"species": "description"})[["camera", "description", "kmsPerPixel"]]
     km = held.merge(scale, on=["camera", "description"])
@@ -411,7 +417,7 @@ def _speciesSection(tables: Any) -> str:
             cells.append(f"<td class='cam'>{f'{value:+.2f}' if pd.notna(value) else '–'}</td>")
         rows.append(f"<tr><th scope='row'>{camera}</th>{''.join(cells)}</tr>")
     return (
-        "<section class='block'><h2>Sky-line residual by species (km/s)</h2>"
+        "<section class='block species'><h2>Sky-line residual by species (km/s)</h2>"
         "<p>The held-back sky lines' median residual after the visit's own detectorMap adjustment, per "
         "species, in km/s. The gate judges the arm's best-measured species (OH on r, n and m; [O I] on b); "
         "the others are shown for context.</p>"
@@ -525,7 +531,7 @@ def buildVisitPage(
             _header(int(visit), vrow, infoRow),
             *([_reduceFailedBanner(perCam)] if failed.any() else []),
             _detectorTable(perCam, residuals and not reduceFailed),
-            *([_grid(judged), _speciesSection(tables)] if not reduceFailed else []),
+            *([_grid(judged), _speciesSection(tables, judged["camera"])] if not reduceFailed else []),
             *plots,
             *([_lightbox()] if (not reduceFailed and (residuals or extraction)) else []),
             _links(residuals, extraction),

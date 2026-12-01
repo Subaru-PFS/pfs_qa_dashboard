@@ -151,7 +151,7 @@
     <ul>
       {{CHECKS}}
       <li><strong>A visit</strong> takes the worst verdict among its detectors. UNKNOWN means the QA ran and nothing could be judged, or qadb holds no verdict for the image. A verdict stored before a check was changed is as it was judged then.</li>
-      <li><strong>REDUCE FAILED:</strong> reduceExposure crashed on the visit, so QA never ran; every detector carries this in place of a verdict, with the returnCode in the reason. It counts as a failure in the tallies.</li>
+      <li><strong>REDUCE FAILED:</strong> reduceExposure failed on the visit and left this detector nothing to judge; the reason carries the returnCode. A detector the reduction did finish keeps its own verdict. It counts as a failure in the tallies.</li>
       {{NO_RESULT_NOTE}}
       <li><strong>NO QA:</strong> a dark, bias, master or test exposure — it was taken, but has no QA method, so it is listed without a verdict.</li>
       <li><strong>Not covered:</strong> visits after the latest one judged, whose results may be on their way. Whether a flagged frame is truly faulty has not been checked.</li>
