@@ -168,7 +168,8 @@ def testReadProfilesReadsTheFibersOfTheCalibrationsInUse(monkeypatch):
         asked["metrics"] = (qadb, collection, first, last)
         return metrics
 
-    def readProfileFibers(qadb, calibrations):
+    def readProfileFibers(qadb, collection, calibrations):
+        asked["fibers"] = (qadb, collection)
         asked["calibrations"] = calibrations
         return _fibers("r4", VISIT0_31, RUN31)
 
@@ -177,6 +178,7 @@ def testReadProfilesReadsTheFibersOfTheCalibrationsInUse(monkeypatch):
     read, fibers = readProfiles("qadb", "qaActor/reductions", 1000, None)
     assert asked["metrics"] == ("qadb", "qaActor/reductions", 1000, reader.LAST_VISIT)
     assert read is metrics and len(fibers) == 6
+    assert asked["fibers"] == ("qadb", "qaActor/reductions")  # the fibers as this collection measured them
     assert sorted(asked["calibrations"]["calibRun"]) == [RUN30, RUN31]
     # No range given: every visit.
     readProfiles("qadb", "qaActor/reductions")

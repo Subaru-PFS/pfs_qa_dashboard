@@ -105,12 +105,12 @@ def readProfiles(
         `pfs.drp.qa.qadb.reader.readFiberProfiles` for the visit range.
     fibers : `pandas.DataFrame`
         `pfs.drp.qa.qadb.reader.readProfileFibers` of the calibrations in use and those before them
-        (`calibrationsInUse`), and of no other the range measured.
+        (`calibrationsInUse`), as this collection measured them, and of no other the range measured.
     """
     from pfs.drp.qa.qadb.reader import FIRST_VISIT, LAST_VISIT, readFiberProfiles, readProfileFibers
 
     metrics = readFiberProfiles(qadb, collection, first or FIRST_VISIT, last or LAST_VISIT)
-    return metrics, readProfileFibers(qadb, calibrationsInUse(metrics))
+    return metrics, readProfileFibers(qadb, collection, calibrationsInUse(metrics))
 
 
 def _signature(fibers: pd.DataFrame | None) -> tuple:
