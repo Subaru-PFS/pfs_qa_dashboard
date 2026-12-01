@@ -8,6 +8,16 @@ or the Python API.
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-11-30
+
+### Changed
+
+- **A partly failed visit shows its judged detectors** (INSTRM-3124): the qaActor now runs QA on a visit
+  whose reduction failed, so a visit can hold `REDUCE FAILED` detectors beside judged ones. The per-visit
+  page's "Reduction failed" banner then names the marked detectors, and the metric grid and plot sections
+  show the others; they were hidden whenever any detector was marked. With every detector marked the page
+  is as before.
+
 ## [0.18.0] - 2026-11-23
 
 ### Added

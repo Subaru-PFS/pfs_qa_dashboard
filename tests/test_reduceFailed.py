@@ -81,7 +81,7 @@ def testVisitPageShowsAnErrorBannerAndNoEmptyPlots():
     )
     # Even with the Butler serving plots, a failed reduction shows the error, not empty plot placeholders.
     page = buildVisitPage(tables, _info([7], ["2026-11-04 22:00"]), 7, residuals=True, extraction=True)
-    assert "<section class='block error'>" in page and "Reduction failed" in page
+    assert "<section class='block error'" in page and "Reduction failed" in page
     assert "reduceExposure failed (returnCode 1: FAILED)" in page
     # Negative control: the (empty) plot sections and metric grid are suppressed for a failed reduction.
     assert "class='residuals'" not in page and "class='extraction'" not in page
@@ -90,6 +90,30 @@ def testVisitPageShowsAnErrorBannerAndNoEmptyPlots():
     ok = _tables((8, "r1", "science", _science(), {"gate": ("PASS", "")}))
     okPage = buildVisitPage(ok, _info([8], ["2026-11-04 22:00"]), 8, residuals=True, extraction=True)
     assert "block error" not in okPage and "class='residuals'" in okPage
+
+
+def testAPartlyFailedVisitShowsTheBannerAndTheJudgedDetectors():
+    # The reduction failed after r1 was reduced: r1 is judged, b1 keeps the marker.
+    tables = _tables(
+        (7, "r1", "science", _science(), {"gate": ("PASS", "")}),
+        (7, "b1", "science", _science(), {"gate": _FAILED}),
+    )
+    page = buildVisitPage(tables, _info([7], ["2026-11-04 22:00"]), 7, residuals=True, extraction=True)
+    # The banner names the marked detector only, and the visit still reads REDUCE FAILED (its worst).
+    assert "data-reduce-failed='b1'" in page and "chip verdict redfail" in page
+    # The judged detector keeps its sections and its link; the marked one has no plot to link to.
+    assert "class='residuals'" in page and "class='extraction'" in page
+    assert "href='#resid-r1'" in page and "href='#resid-b1'" not in page
+    # Negative control: with every detector marked, the sections are suppressed and both are named.
+    allFailed = _tables(
+        (7, "r1", "science", _science(), {"gate": _FAILED}),
+        (7, "b1", "science", _science(), {"gate": _FAILED}),
+    )
+    failedPage = buildVisitPage(
+        allFailed, _info([7], ["2026-11-04 22:00"]), 7, residuals=True, extraction=True
+    )
+    assert "data-reduce-failed='b1 r1'" in failedPage
+    assert "class='residuals'" not in failedPage and "href='#resid-r1'" not in failedPage
 
 
 def testTheReasonReachesThePerVisitTables():

@@ -293,18 +293,31 @@ def _nav(visit: int, night: str = "") -> str:
 
 
 def _reduceFailedBanner(perCam: pd.DataFrame) -> str:
-    """Return the reduction-failed error banner for a visit whose reduceExposure crashed.
+    """Return the reduction-failed error banner for a visit with detectors marked REDUCE FAILED.
 
-    Shown in place of the (empty) metric grid and plot sections, so the page says plainly why there is
-    nothing to measure; the detector table still lists each detector's REDUCE FAILED verdict and reason.
+    When every detector is marked it stands in place of the (empty) metric grid and plot sections, so the
+    page says plainly why there is nothing to measure. When only some are, it names them, and the sections
+    below show the detectors that were judged. The detector table lists each verdict and reason either way.
     """
-    reasons = [str(reason) for reason in perCam["reason"].dropna().unique() if str(reason)]
+    failed = perCam[perCam["status"] == REDUCE_FAILED]
+    cameras = [str(camera) for camera in failed["camera"]]
+    reasons = [str(reason) for reason in failed["reason"].dropna().unique() if str(reason)]
     detail = f" The reduction reported: <code>{html.escape(reasons[0])}</code>." if reasons else ""
+    if len(failed) == len(perCam):
+        text = (
+            "reduceExposure failed for this visit and left nothing to judge — there are no measurements "
+            "or plots below. Every detector is marked REDUCE FAILED."
+        )
+    else:
+        text = (
+            f"reduceExposure failed for this visit. {len(failed)} of {len(perCam)} detectors "
+            f"({html.escape(', '.join(cameras))}) are marked REDUCE FAILED and have no measurements; the "
+            "others were judged and are shown below."
+        )
     return (
-        "<section class='block error'>"
+        f"<section class='block error' data-reduce-failed='{html.escape(' '.join(cameras))}'>"
         "<h2>Reduction failed</h2>"
-        "<p>reduceExposure failed for this visit, so no spectra were produced and QA never ran — there are "
-        f"no measurements or plots below. Every detector is marked REDUCE FAILED.{detail}</p>"
+        f"<p>{text}{detail}</p>"
         "</section>"
     )
 
@@ -318,7 +331,9 @@ def _detectorTable(perCam: pd.DataFrame, residuals: bool = False) -> str:
     rows = []
     for row in perCam.itertuples():
         reason = html.escape(row.reason) if isinstance(row.reason, str) and row.reason else ""
-        name = f"<a href='#resid-{row.camera}'>{row.camera}</a>" if residuals else row.camera
+        # A detector marked REDUCE FAILED has no residual plot to link to.
+        linked = residuals and row.status != REDUCE_FAILED
+        name = f"<a href='#resid-{row.camera}'>{row.camera}</a>" if linked else row.camera
         rows.append(
             f"<tr><th scope='row'>{name}</th><td class='l'>{_chip(row.status)}</td>"
             f"<td class='l'>{html.escape(str(row.frameType)) if isinstance(row.frameType, str) else '–'}</td>"
@@ -492,23 +507,25 @@ def buildVisitPage(
         .reset_index(drop=True)
     )
 
-    # vrow["status"] is already the worst of the visit's detectors (visitTable), so it is the overall verdict.
-    # A reduceExposure failure left no spectra, so there is nothing to measure or plot: show the error, not
-    # empty metric cells and plot placeholders.
-    reduceFailed = vrow.get("status") == REDUCE_FAILED
+    # A detector marked REDUCE FAILED has nothing to measure or plot. When every detector is, show the error
+    # in place of empty metric cells and plot placeholders; when only some are (the reduction failed after
+    # part of the visit was reduced), show the error and the judged detectors' sections.
+    failed = perCam["status"] == REDUCE_FAILED
+    reduceFailed = bool(failed.all())
+    judged = perCam[~failed].reset_index(drop=True)
     plots = []
     if not reduceFailed:
         if residuals:
-            plots.append(_residualSection(perCam, int(visit)))
+            plots.append(_residualSection(judged, int(visit)))
         if extraction:
-            plots.append(_extractionSection(perCam, int(visit)))
+            plots.append(_extractionSection(judged, int(visit)))
     body = "\n".join(
         [
             _nav(int(visit), str(vrow.get("night", "") or "")),
             _header(int(visit), vrow, infoRow),
-            *([_reduceFailedBanner(perCam)] if reduceFailed else []),
+            *([_reduceFailedBanner(perCam)] if failed.any() else []),
             _detectorTable(perCam, residuals and not reduceFailed),
-            *([_grid(perCam), _speciesSection(tables)] if not reduceFailed else []),
+            *([_grid(judged), _speciesSection(tables)] if not reduceFailed else []),
             *plots,
             *([_lightbox()] if (not reduceFailed and (residuals or extraction)) else []),
             _links(residuals, extraction),
