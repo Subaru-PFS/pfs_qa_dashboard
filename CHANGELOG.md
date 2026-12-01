@@ -8,6 +8,8 @@ or the Python API.
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-01
+
 ### Added
 
 - **The run report shows the fiber profiles in use** (PIPE2D-2039): a section draws, for the `fiberProfiles`
@@ -17,7 +19,7 @@ or the Python API.
   that were already over the limit in the one before are ringed. It names the calibration's Butler RUNs and
   the quartzes that measured them. Read from qadb's `fiber_profiles_qa` and `fiber_profiles_qa_fiber` on
   each build (`serve` and `report` with `--collection`; a snapshot has no section), so it needs
-  `spt_qa_database` revision `26b384a2aeac` and the drp_qa release that loads the tables; on a qadb without
+  `spt_qa_database` revision `26b384a2aeac` (0.9.0) and drp_qa from 0.22.0; on a qadb without
   them the section is left out and one line is logged. The figure is a PNG embedded in the page.
 
 ### Changed
