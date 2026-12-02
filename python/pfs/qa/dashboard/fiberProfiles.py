@@ -1,12 +1,14 @@
 """The run report's section on the ``fiberProfiles`` calibration in use.
 
-Every exposure of a run is extracted with the profiles of one ``fiberProfiles`` calibration. drp_qa's
-``fiberProfilesQa`` measures it on each quartz and ``drpQa.py load`` stores the numbers in qadb: the
-detector metrics per image, with the calibration they are of, and the per-fiber rows once per calibration.
-This module reads them (`readProfiles`), picks the calibration each detector's latest quartz measured and
-the one before it in the run (`calibrationsInUse`), and renders the section (`renderProfiles`): drp_qa's
-`pfs.drp.qa.plotting.fiberProfiles.plotWingExcess`, every fiber's wing light above its slit neighbors, one
-panel per arm, with the fibers that were already over the limit in the calibration before ringed.
+Every exposure of a run is extracted with the profiles of one ``fiberProfiles`` calibration. Which one
+comes from the Butler: the calibration the collection resolves for the run's latest visit, per detector
+(a lookup the server passes in; without ``--butler`` there is no section). What it measures comes from
+qadb, where drp_qa's ``drpQa.py calib profiles`` loaded it when the calibration was built, under the
+collection it was measured into. This module reads the latest measurement of each calibration in use
+(`readInUse`) and renders the section (`renderProfiles`): drp_qa's
+`pfs.drp.qa.plotting.fiberProfiles.plotWingExcess`, every fiber's wing light above its slit neighbors,
+one panel per arm, with a link to the full report on the calibration; and it names every detector whose
+calibration in use was never measured.
 
 The figure is a PNG embedded in the page, so the page still fetches nothing. The limit drawn is drp_qa's
 (`pfs.drp.qa.metrics.fiberProfiles.WING_EXCESS_LIMIT`); nothing is judged here.
@@ -17,13 +19,16 @@ import html
 import io
 from collections import OrderedDict
 from typing import Any
+from urllib.parse import urlencode
 
 import pandas as pd
 
-__all__ = ["calibrationsInUse", "readProfiles", "renderProfiles", "wingExcessPng"]
+__all__ = ["readInUse", "renderProfiles", "wingExcessPng"]
 
-#: What identifies a detector's calibration.
-_CALIBRATION = ["arm", "spectrograph", "calibVisit0", "calibRun"]
+#: What identifies a detector's calibration in use: the Butler RUN it is read from.
+_CALIBRATION = ["arm", "spectrograph", "calibRun"]
+
+_IN_USE_SQL = "SELECT * FROM fiber_profiles_qa_fiber WHERE calib_run = ANY(:runs)"
 
 #: Detector order: arms as the figure's panels, then spectrograph.
 _ARMS = ("b", "r", "n", "m")
@@ -37,80 +42,44 @@ _CACHE: OrderedDict[tuple, bytes] = OrderedDict()
 _CACHE_SIZE = 4
 
 
-def calibrationsInUse(metrics: pd.DataFrame) -> pd.DataFrame:
-    """Return each detector's calibration in use, and the one before it in the visits read.
-
-    Parameters
-    ----------
-    metrics : `pandas.DataFrame`
-        `pfs.drp.qa.qadb.reader.readFiberProfiles`: ``visit``, ``arm``, ``spectrograph``, ``calibVisit0``
-        and ``calibRun`` of each quartz image measured.
-
-    Returns
-    -------
-    `pandas.DataFrame`
-        ``arm``, ``spectrograph``, ``calibVisit0``, ``calibRun``, ``role`` (``current``: the calibration
-        the detector's latest quartz measured; ``previous``: the one its latest quartz with another
-        calibration measured), and ``firstVisit``, ``lastVisit`` and ``nVisits`` of the quartzes that
-        measured it. One or two rows per detector, in detector order.
-    """
-    columns = [*_CALIBRATION, "role", "firstVisit", "lastVisit", "nVisits"]
-    if metrics.empty:
-        return pd.DataFrame(columns=columns)
-    images = metrics[["visit", *_CALIBRATION]].drop_duplicates(["visit", "arm", "spectrograph"])
-    rows = []
-    for (arm, spectrograph), detector in images.groupby(["arm", "spectrograph"], sort=False):
-        detector = detector.sort_values("visit", kind="stable")
-        keys = list(zip(detector["calibVisit0"], detector["calibRun"], strict=True))
-        current = keys[-1]
-        earlier = [key for key in keys if key != current]
-        for role, key in (("current", current), ("previous", earlier[-1] if earlier else None)):
-            if key is None:
-                continue
-            visits = detector["visit"][[each == key for each in keys]]
-            rows.append(
-                {
-                    "arm": str(arm),
-                    "spectrograph": int(spectrograph),
-                    "calibVisit0": int(key[0]),
-                    "calibRun": str(key[1]),
-                    "role": role,
-                    "firstVisit": int(visits.min()),
-                    "lastVisit": int(visits.max()),
-                    "nVisits": len(visits),
-                }
-            )
-    table = pd.DataFrame(rows, columns=columns)
-    order = table["arm"].map({arm: index for index, arm in enumerate(_ARMS)}).fillna(len(_ARMS))
-    return table.assign(_arm=order).sort_values(["_arm", "spectrograph", "role"]).drop(columns="_arm")
-
-
-def readProfiles(
-    qadb: Any, collection: str, first: int | None = None, last: int | None = None
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Read what the section draws from qadb.
+def readInUse(qadb: Any, calibrations: pd.DataFrame) -> pd.DataFrame:
+    """Read from qadb the latest measurement of each detector's calibration in use.
 
     Parameters
     ----------
     qadb : `pfs.utils.database.qadb.QaDB`
         The qadb, read-only.
-    collection : `str`
-        The collection, as loaded.
-    first, last : `int`, optional
-        The visit range, inclusive; every visit by default.
+    calibrations : `pandas.DataFrame`
+        The calibrations in use, per detector: ``arm``, ``spectrograph`` and ``calibRun`` (the Butler RUN
+        the calibration is read from).
 
     Returns
     -------
-    metrics : `pandas.DataFrame`
-        `pfs.drp.qa.qadb.reader.readFiberProfiles` for the visit range.
-    fibers : `pandas.DataFrame`
-        `pfs.drp.qa.qadb.reader.readProfileFibers` of the calibrations in use and those before them
-        (`calibrationsInUse`), as this collection measured them, and of no other the range measured.
+    `pandas.DataFrame`
+        `pfs.drp.qa.qadb.tables.profileFiberFrame` rows of those calibrations, with ``collection``, the
+        collection they were measured into. A calibration measured into several collections has the rows
+        of the one loaded last. No rows for a calibration that was never measured.
     """
-    from pfs.drp.qa.qadb.reader import FIRST_VISIT, LAST_VISIT, readFiberProfiles, readProfileFibers
+    from pfs.drp.qa.qadb.tables import PROFILE_FIBER_COLUMNS, profileFiberFrame
 
-    metrics = readFiberProfiles(qadb, collection, first or FIRST_VISIT, last or LAST_VISIT)
-    return metrics, readProfileFibers(qadb, collection, calibrationsInUse(metrics))
+    runs = sorted({str(run) for run in calibrations.get("calibRun", []) if str(run)})
+    if not runs:
+        return profileFiberFrame(pd.DataFrame(columns=list(PROFILE_FIBER_COLUMNS))).assign(collection="")
+    rows = qadb.query_dataframe(_IN_USE_SQL, params={"runs": runs})
+    fibers = profileFiberFrame(rows).assign(
+        collection=rows["collection_name"].astype(str).to_numpy(),
+        _loaded=pd.to_numeric(rows["processing_id"], errors="coerce").fillna(-1).to_numpy(),
+    )
+    wanted = calibrations[_CALIBRATION].drop_duplicates().astype({"spectrograph": "int64"})
+    wanted = wanted.assign(arm=wanted["arm"].astype(str), calibRun=wanted["calibRun"].astype(str))
+    fibers = fibers.merge(wanted, on=_CALIBRATION, how="inner")
+    if fibers.empty:
+        return fibers.drop(columns="_loaded")
+    # One measurement per detector: the collection loaded last.
+    last = fibers.groupby(["arm", "spectrograph", "collection"], as_index=False)["_loaded"].max()
+    last = last.sort_values("_loaded", kind="stable").drop_duplicates(["arm", "spectrograph"], keep="last")
+    kept = fibers.merge(last[["arm", "spectrograph", "collection"]], on=["arm", "spectrograph", "collection"])
+    return kept.drop(columns="_loaded").reset_index(drop=True)
 
 
 def _signature(fibers: pd.DataFrame | None) -> tuple:
@@ -160,80 +129,101 @@ def _detectors(rows: pd.DataFrame) -> str:
     return " ".join(f"{arm}{sp}" for arm, sp in zip(rows["arm"], rows["spectrograph"], strict=True))
 
 
-def _calibrationList(inUse: pd.DataFrame) -> str:
-    """Return the calibrations in use as list items: the Butler RUN, its detectors, and the quartzes."""
+def _order(rows: pd.DataFrame) -> pd.DataFrame:
+    """Return rows in detector order: arms as the figure's panels, then spectrograph."""
+    arm = rows["arm"].astype(str).map({name: index for index, name in enumerate(_ARMS)}).fillna(len(_ARMS))
+    return rows.assign(_arm=arm).sort_values(["_arm", "spectrograph"], kind="stable").drop(columns="_arm")
+
+
+def _calibrationList(calibrations: pd.DataFrame, fibers: pd.DataFrame) -> str:
+    """Return the calibrations in use as list items: the Butler RUN, its detectors, and where it was measured."""
+    measured = fibers.drop_duplicates(["arm", "spectrograph"])[["arm", "spectrograph", "collection"]]
+    table = _order(calibrations[_CALIBRATION].drop_duplicates()).merge(
+        measured, on=["arm", "spectrograph"], how="left"
+    )
     items = []
-    current = inUse[inUse["role"] == "current"]
-    for (run, visit0), rows in current.groupby(["calibRun", "calibVisit0"], sort=False):
-        built = f", built from visit {int(visit0)} on" if int(visit0) >= 0 else ""
-        first, last, count = (
-            int(rows["firstVisit"].min()),
-            int(rows["lastVisit"].max()),
-            int(rows["nVisits"].max()),
-        )
-        measured = (
-            f'quartz <a href="/visit/{first}">{first}</a>'
-            if first == last
-            else f'{count} quartzes, <a href="/visit/{first}">{first}</a> to <a href="/visit/{last}">{last}</a>'
-        )
-        items.append(
-            f"<li><code>{html.escape(str(run) or 'unknown RUN')}</code>{built}: {html.escape(_detectors(rows))};"
-            f" measured on {measured}</li>"
-        )
+    for run, rows in table.groupby("calibRun", sort=False):
+        parts = []
+        for collection, group in rows[rows["collection"].notna()].groupby("collection", sort=False):
+            link = f"/profiles?{urlencode({'collection': collection})}"
+            parts.append(
+                f'{html.escape(_detectors(group))}, measured into <a href="{html.escape(link)}">'
+                f"<code>{html.escape(str(collection))}</code></a>"
+            )
+        missing = rows[rows["collection"].isna()]
+        if len(missing):
+            parts.append(f"<strong>not measured: {html.escape(_detectors(missing))}</strong>")
+        items.append(f"<li><code>{html.escape(str(run) or 'unknown RUN')}</code>: {'; '.join(parts)}</li>")
     return "\n".join(items)
 
 
-def renderProfiles(metrics: pd.DataFrame, fibers: pd.DataFrame) -> str:
-    """Return the section on the fiber profiles in use, or ``""`` when qadb holds none for the visits.
+def renderProfiles(calibrations: pd.DataFrame, fibers: pd.DataFrame) -> str:
+    """Return the section on the fiber profiles in use, or ``""`` when the Butler resolves none.
 
     Parameters
     ----------
-    metrics, fibers : `pandas.DataFrame`
-        From `readProfiles`.
+    calibrations : `pandas.DataFrame`
+        The calibrations in use, per detector: ``arm``, ``spectrograph`` and ``calibRun``.
+    fibers : `pandas.DataFrame`
+        `readInUse` of them.
 
     Returns
     -------
     `str`
-        A collapsible block: what the figure shows, the calibrations in use with the quartzes that
-        measured them, and the figure. The heading counts the measured profiles and the copies over
-        the limit.
+        A collapsible block: what the figure shows, the calibrations in use with the collection each was
+        measured into (a link to the full report on it) and the detectors whose calibration was never
+        measured, and the figure. The heading counts the measured profiles and the copies over the
+        limit, and the detectors not measured.
     """
     from pfs.drp.qa.metrics.fiberProfiles import WING_EXCESS_LIMIT
 
-    inUse = calibrationsInUse(metrics)
-    if inUse.empty or fibers.empty:
+    if calibrations.empty:
         return ""
-    current = fibers.merge(inUse.loc[inUse["role"] == "current", _CALIBRATION], on=_CALIBRATION)
-    previous = fibers.merge(inUse.loc[inUse["role"] == "previous", _CALIBRATION], on=_CALIBRATION)
-    if current.empty:
-        return ""
-    over = current["wingExcess"] > WING_EXCESS_LIMIT
-    copies = current["replaced"].astype(bool)
+    detectors = calibrations.drop_duplicates(["arm", "spectrograph"])
+    held = fibers.drop_duplicates(["arm", "spectrograph"]) if len(fibers) else fibers
+    unmeasured = len(detectors) - len(held)
+    over = fibers["wingExcess"] > WING_EXCESS_LIMIT
+    copies = fibers["replaced"].astype(bool)
     measured, copied = int((over & ~copies).sum()), int((over & copies).sum())
-    png = base64.b64encode(wingExcessPng(current, previous if len(previous) else None)).decode("ascii")
-    before = (
-        " A ring marks a fiber that was already over the limit in the calibration the run used before."
-        if len(previous)
+    counts = f"{measured} measured profiles and {copied} copies over {WING_EXCESS_LIMIT:g}"
+    if unmeasured:
+        counts = (
+            f"{unmeasured} of {len(detectors)} detectors not measured"
+            if fibers.empty
+            else f"{counts}; {unmeasured} of {len(detectors)} detectors not measured"
+        )
+    figure = ""
+    if len(fibers):
+        png = base64.b64encode(wingExcessPng(fibers)).decode("ascii")
+        alt = (
+            f"Wing light above the neighboring fibers along the slits, one panel per arm: {measured} measured "
+            f"profiles and {copied} copies over {WING_EXCESS_LIMIT:g}."
+        )
+        figure = (
+            f'    <figure class="panel"><img alt="{html.escape(alt)}"'
+            f' style="display:block;width:100%;height:auto" src="data:image/png;base64,{png}"></figure>\n'
+        )
+    never = (
+        " A calibration that is in use and was never measured has no figure: measure it with"
+        " <code>drpQa.py calib profiles run</code>."
+        if unmeasured
         else ""
-    )
-    alt = (
-        f"Wing light above the neighboring fibers along the slits, one panel per arm: {measured} measured "
-        f"profiles and {copied} copies over {WING_EXCESS_LIMIT:g}."
     )
     return (
         '  <details class="block" id="fiber-profiles">\n'
         "    <summary><h2>Fiber profiles in use: wing light along the slits</h2>"
-        f'<span class="sub" data-over-measured="{measured}" data-over-copies="{copied}">{measured} measured'
-        f" profiles and {copied} copies over {WING_EXCESS_LIMIT:g}</span></summary>\n"
+        f'<span class="sub" data-over-measured="{measured}" data-over-copies="{copied}"'
+        f' data-unmeasured="{unmeasured}">{counts}</span></summary>\n'
         "    <p>Every exposure is extracted with the profiles of the <code>fiberProfiles</code> calibration,"
-        " so a profile that carries another fiber's light biases that fiber's spectrum all run. Each point"
-        " is one fiber: its wing fraction (the share of its profile's light 4 px or more from the center)"
-        " minus the median of the measured fibers beside it on the slit. A fiber standing above the line"
-        f" at {WING_EXCESS_LIMIT:g} has that much more of its light in the wings than its neighbors. A copy"
-        " is a profile the build filled in with the mean of nearby fibers' profiles, not a measurement: it"
-        f" clears when the fibers it was made from do.{before}</p>\n"
-        f"    <ul class='setnotes'>\n{_calibrationList(inUse)}\n    </ul>\n"
-        f'    <figure class="panel"><img alt="{html.escape(alt)}" style="display:block;width:100%;height:auto"'
-        f' src="data:image/png;base64,{png}"></figure>\n'
+        " so a profile that carries another fiber's light biases that fiber's spectrum all run. The"
+        " calibration in use is the one the collection resolves for the latest visit; it was measured when"
+        " it was built, and each link below opens the full report on it. Each point is one fiber: its wing"
+        " fraction (the share of its profile's light 4 px or more from the center) minus the median of the"
+        f" measured fibers beside it on the slit. A fiber standing above the line at {WING_EXCESS_LIMIT:g}"
+        " has that much more of its light in the wings than its neighbors. A copy is a profile the build"
+        " filled in with the mean of nearby fibers' profiles, not a measurement: it clears when the fibers"
+        f" it was made from do.{never}</p>\n"
+        f"    <ul class='setnotes'>\n{_calibrationList(calibrations, fibers)}\n    </ul>\n"
+        f"{figure}"
         "  </details>"
     )

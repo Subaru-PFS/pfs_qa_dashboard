@@ -8,6 +8,29 @@ or the Python API.
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-02
+
+### Added
+
+- **Reports on the `fiberProfiles` calibrations measured when they were built** (PIPE2D-2050): `/profiles`
+  lists the collections qadb holds a measured calibration for, and `/profiles?collection=<name>` reports on
+  one, set against another with `&previous=<name>`; a candidate (`<prefix>/candidate`) is linked set against
+  the calibration in force measured beside it (`<prefix>/inForce`, or `<prefix>/previous`). The text is drp_qa's own report rendered as HTML (what
+  to do before certifying, the fibers over the limit, the detectors). The figures are fetched as the page is
+  scrolled: the wing excess along the slits; per arm, a mosaic of drp_stella's per-swath statistics; per
+  detector, each statistic as a histogram and a map with one cell per fiber and swath; and, with `--butler`,
+  each detector's profile shapes. They take the place of the figures of drp_qa's
+  `examples/check_fiberProfiles.ipynb`. Needs `spt_qa_database` revision `444dffd1356e` (0.10.0) and
+  drp_qa from 0.25.0. Live only (`serve --collection`).
+
+### Changed
+
+- **The run report's fiber profiles in use come from the calibration's own measurement** (PIPE2D-2050): drp_qa
+  no longer measures the calibration on each quartz, so the section asks the Butler which `fiberProfiles`
+  calibration the collection resolves for the latest visit, per detector, and reads from qadb what was
+  measured of it when it was built. It links to the full report and names any detector whose calibration in
+  use was never measured. Only with `--butler`; `report` and a snapshot have no section. The rings of the
+  calibration before are gone: the full report sets a calibration against the one in force.
 ## [0.21.0] - 2026-12-02
 
 ### Changed

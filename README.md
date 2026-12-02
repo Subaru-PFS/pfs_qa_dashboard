@@ -23,17 +23,35 @@ three share one stylesheet (`data/theme.css`). A visit takes the worst verdict a
   lists the gate's checks and their limits (`pfs.drp.qa.metrics.registry.CHECKS`) and draws the science checks'
   limits beside what was measured: the offsets from the calibration in x (traces) and y (the sky species furthest
   off), and the sky-line residual after the visit's adjustment, in km/s on the arm's best-measured species (OH on
-  r, n and m; [O I] on b), with the dispersion at those lines (`data/kmsPerPixel.csv`). With a live qadb it
-  also shows the **fiber profiles in use**: for the `fiberProfiles` calibration each detector's latest quartz
-  measured, every fiber's wing light above its slit neighbors along the slits, one panel per arm, with the
-  measured profiles and the copies over drp_qa's limit marked apart (`pfs.qa.dashboard.fiberProfiles`, drawn
-  by drp_qa's `plotWingExcess` from qadb's `fiber_profiles_qa` and `fiber_profiles_qa_fiber`). With the opdb
-  it shows the **calibration set**: the run's first complete take of the calibration recipe (drp_qa's
+  r, n and m; [O I] on b), with the dispersion at those lines (`data/kmsPerPixel.csv`). Served with `--butler`, it
+  also shows the **fiber profiles in use**: the `fiberProfiles` calibration the collection resolves for the
+  run's latest visit (the Butler says which), as it was measured when it was built: every fiber's wing light
+  above its slit neighbors along the slits, one panel per arm, with the measured profiles and the copies over
+  drp_qa's limit marked apart, a link to the full report on it, and the detectors whose calibration in use was
+  never measured (`pfs.qa.dashboard.fiberProfiles`, drawn by drp_qa's `plotWingExcess` from qadb's
+  `fiber_profiles_qa_fiber`). With the opdb it
+  shows the **calibration set**: the run's first complete take of the calibration recipe (drp_qa's
   `calibInputs.calibrationSet`, as `drpQa.py calib inputs` takes it), a go or no-go per exposure and detector,
   and where it is short of the recipe's exposures. The recipe exposures taken as a set before or after it (an
   attempt given up, a lamp taken again, a later set) are events of their own below it; a run with no complete
   take has no set. Only recipe exposures are shown: not arcs behind the black dots, with one fiber group lit or
   through the engineering fibers (`pfs.qa.dashboard.calibSet`).
+
+- **The fiber-profiles calibration reports** (`/profiles`) — a `fiberProfiles` calibration is measured once, when
+  it is built (`drpQa.py calib profiles run`, which loads it into qadb under the collection it was measured
+  into: `<prefix>/candidate`, and `<prefix>/inForce` for the calibration in force). `/profiles` lists those
+  collections; `/profiles?collection=<name>` reports on one, and with `&previous=<name>` sets it against
+  another. The list links a candidate to its report set against what was measured beside it
+  (`<prefix>/previous`, or else `<prefix>/inForce`). The text is drp_qa's own report
+  (`calibProfiles.buildProfileReport`: what to do before certifying, the fibers over the limit, the profiles far
+  below zero, each detector's numbers), so the page and `drpQa.py calib profiles report` say the same. Under it
+  are the figures, drawn by drp_qa's `plotting.fiberProfiles` and fetched as the page is scrolled: every fiber's
+  wing excess along the slits; per arm, a mosaic of drp_stella's per-swath statistics (a statistic per column, a
+  spectrograph per row, one range per statistic); and per detector, each statistic as a histogram and a map
+  with one cell per fiber and swath (qadb's `fiber_profiles_qa_swath`). With `--butler`, each detector also has
+  its profile shapes: every fiber's profile overlaid with the worst named, and 25 fibers swath by swath. Those
+  are the calibration itself, read from the Butler, not from qadb. Live only (`serve --collection`), on a qadb
+  connection of its own (`pfs.qa.dashboard.profileReport`).
 
 - **The per-visit page** (`/visit/<n>`) — one visit over all its detectors: the header (time, exposure, kind and
   lamp, IIC sequence and how it ended, overall verdict), each detector's verdict and the gate's reason, a metric ×

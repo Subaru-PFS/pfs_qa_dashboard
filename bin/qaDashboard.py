@@ -251,7 +251,7 @@ def pages(
     seeing from qadb for the night page's Conditions tile; None (a snapshot, or no live qadb) omits that metric.
     ``readListing(start, end)`` and ``readNormalValues()`` feed the run report's calibration-set section, read
     each build so it stays current; None omits it. ``readProfiles()`` feeds its section on the fiber profiles
-    in use, likewise.
+    in use, likewise (`profilesInUse`: only with ``--butler``).
     """
     from pfs.qa.dashboard.nightReport import buildNightReport
     from pfs.qa.dashboard.runReport import buildReport
@@ -410,6 +410,92 @@ def butlerExtraction(args: argparse.Namespace, sliceStore):
     return ExtractionImages(readStats, readImagePdf, context)
 
 
+def profilesInUse(args: argparse.Namespace, qadb, latestVisit):
+    """Return the reader behind the run report's section on the fiber profiles in use, or None without ``--butler``.
+
+    Which ``fiberProfiles`` calibration a run uses is the Butler's to say: the one the collection resolves
+    for the run's latest visit, per detector. The reader looks that up (once per latest visit, behind a
+    lock) and reads from qadb what was measured of those calibrations when they were built.
+    """
+    if not getattr(args, "butler", None):
+        return None
+    import threading
+
+    import pandas as pd
+    from lsst.daf.butler import Butler
+
+    from pfs.drp.qa.comparison.butlerQueries import visitTimespan
+    from pfs.qa.dashboard.fiberProfiles import readInUse
+
+    butler = Butler(args.butler, writeable=False)
+    lock = threading.Lock()
+    resolved: dict[int, pd.DataFrame] = {}
+
+    def lookup(visit: int) -> pd.DataFrame:
+        with lock:
+            if visit not in resolved:
+                rows = []
+                timespan = visitTimespan(butler, visit, args.instrument)
+                for arm in "brnm" if timespan is not None else "":
+                    for spectrograph in (1, 2, 3, 4):
+                        dataId = {"instrument": args.instrument, "arm": arm, "spectrograph": spectrograph}
+                        ref = butler.find_dataset(
+                            "fiberProfiles", dataId, collections=[args.collection], timespan=timespan
+                        )
+                        if ref is not None:
+                            rows.append({"arm": arm, "spectrograph": spectrograph, "calibRun": ref.run})
+                resolved.clear()
+                resolved[visit] = pd.DataFrame(rows, columns=["arm", "spectrograph", "calibRun"])
+            return resolved[visit]
+
+    def read():
+        visit = latestVisit()
+        calibrations = lookup(int(visit)) if visit is not None else lookup(-1).iloc[0:0]
+        return calibrations, readInUse(qadb, calibrations)
+
+    return read
+
+
+def profileFigures(args: argparse.Namespace):
+    """Return the `ProfileFigures` behind the fiber-profiles calibration reports (``/profiles``).
+
+    It reads qadb on a connection of its own, so a report never waits on the refresh thread's reads. With
+    ``--butler`` it also draws each detector's profile shapes, from the ``fiberProfiles`` calibration the
+    measured collection resolves: the only stack-bound part, behind a lock.
+    """
+    from pfs.qa.dashboard.profileReport import ProfileFigures
+    from pfs.utils.database.qadb import QaDB
+
+    qadb = QaDB(host=args.qadb_host, port=args.qadb_port, dbname=args.qadb_dbname, user=args.qadb_user)
+    readShapes = None
+    if args.butler:
+        import threading
+
+        from lsst.daf.butler import Butler
+
+        from pfs.drp.qa.comparison.butlerQueries import findFiberProfiles
+        from pfs.drp.qa.metrics.fiberProfiles import iterProfiles
+
+        butler = Butler(args.butler, writeable=False)
+        lock = threading.Lock()
+
+        def readShapes(collection: str, visit: int, arm: str, spectrograph: int):
+            with lock:
+                try:
+                    found = findFiberProfiles(butler, collection, [int(visit)], args.instrument)
+                    refs = [
+                        row["ref"]
+                        for row in found
+                        if (row["arm"], row["spectrograph"]) == (arm, spectrograph)
+                    ]
+                    return list(iterProfiles(butler.get(refs[0]))) if refs else None
+                except (LookupError, FileNotFoundError):
+                    # The collection, or the calibration's file, is gone: no shapes, not a 500.
+                    return None
+
+    return ProfileFigures(qadb, readShapes)
+
+
 def serve(args: argparse.Namespace) -> None:
     """Serve the night page (``/``) and the run report (``/run``) of a collection or a snapshot."""
     # One line per request, with the client's address: shows whether a browser reached the server.
@@ -429,7 +515,6 @@ def serve(args: argparse.Namespace) -> None:
         from pfs.drp.qa.qadb.reader import readNormalValues as readNormalValuesDb
         from pfs.qa.dashboard.agConditions import readSeeing as readSeeingDb
         from pfs.qa.dashboard.agConditions import readTransparency as readTransparencyDb
-        from pfs.qa.dashboard.fiberProfiles import readProfiles as readProfilesDb
 
         qadb, opdb = connect(args)
         store = QadbStore.fromQadb(qadb, args.collection, args.first_visit, args.last_visit)
@@ -446,8 +531,8 @@ def serve(args: argparse.Namespace) -> None:
         )
         # The set section needs the opdb listing, so without an opdb neither reader is used.
         readNormalValues = None if opdb is None else (lambda: readNormalValuesDb(qadb, args.collection))
-        readProfiles = lambda: readProfilesDb(  # noqa: E731
-            qadb, args.collection, args.first_visit, args.last_visit
+        readProfiles = profilesInUse(
+            args, qadb, lambda: int(store.times["visit"].max()) if len(store.times) else None
         )
         source = sourceText(args.collection, opdb is not None)
         cache = ReportCache(
@@ -511,10 +596,23 @@ def serve(args: argparse.Namespace) -> None:
             tables, info=cache.info, title=args.title, source=source, night=date, runUrl="/run"
         ).html
 
+    figures = profileFigures(args) if args.collection else None
+
+    def profilesPage(collection: str | None, previous: str | None) -> str:
+        """Build the list of measured fiberProfiles calibrations, or the report on one, from qadb."""
+        from pfs.qa.dashboard.profileReport import buildProfileIndex, buildProfilePage
+
+        if collection is None:
+            return buildProfileIndex(figures.listing())
+        fibers, metrics = figures.measured(collection)
+        before = figures.measured(previous) if previous else (None, None)
+        return buildProfilePage(collection, fibers, metrics, previous, *before, shapes=figures.shapes)
+
     mounts = {"/": "night", "/run": "report"}
     print(
-        f"Serving the night page at http://{args.address}:{args.port}/ (past nights at /night/<date>) "
-        "and the run report at /run",
+        f"Serving the night page at http://{args.address}:{args.port}/ (past nights at /night/<date>), "
+        "the run report at /run"
+        + (" and the fiber-profiles calibration reports at /profiles" if figures else ""),
         flush=True,
     )
     listen(
@@ -527,6 +625,8 @@ def serve(args: argparse.Namespace) -> None:
                 night=nightPage,
                 extraction=extractionImages.png if extractionImages is not None else None,
                 extractionPdf=extractionImages.pdf if extractionImages is not None else None,
+                profiles=profilesPage if figures is not None else None,
+                profileFigure=figures.png if figures is not None else None,
             )
         ),
         args.address,
@@ -615,7 +715,6 @@ def report(args: argparse.Namespace) -> None:
     info = None
     listing = normalValues = readProfiles = None
     if args.collection:
-        from pfs.qa.dashboard.fiberProfiles import readProfiles as readProfilesDb
         from pfs.qa.dashboard.live import readCollection
 
         qadb, opdb = connect(args)
@@ -627,9 +726,9 @@ def report(args: argparse.Namespace) -> None:
         listing, normalValues = calibSetInputs(
             opdb, qadb, args.collection, info["time"] if info is not None else None
         )
-        readProfiles = lambda: readProfilesDb(  # noqa: E731
-            qadb, args.collection, args.first_visit, args.last_visit
-        )
+        # The calibration in use is the Butler's to say: no section from this command, which has none.
+        judged = judgedVisits(tables)
+        readProfiles = profilesInUse(args, qadb, lambda: judged[-1] if judged else None)
         source = sourceText(args.collection, opdb is not None, f"{datetime.now(HST):%Y-%m-%d}")
     else:
         from pfs.qa.dashboard.qadbSource import readSnapshot
