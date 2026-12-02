@@ -20,6 +20,15 @@ or the Python API.
   `examples/check_fiberProfiles.ipynb`. Needs `spt_qa_database` revision `444dffd1356e` (0.10.0) and the
   drp_qa release of PIPE2D-2050. Live only (`serve --collection`).
 
+### Changed
+
+- **The run report's fiber profiles in use come from the calibration's own measurement** (PIPE2D-2050): drp_qa
+  no longer measures the calibration on each quartz, so the section asks the Butler which `fiberProfiles`
+  calibration the collection resolves for the latest visit, per detector, and reads from qadb what was
+  measured of it when it was built. It links to the full report and names any detector whose calibration in
+  use was never measured. Only with `--butler`; `report` and a snapshot have no section. The rings of the
+  calibration before are gone: the full report sets a calibration against the one in force.
+
 ## [0.20.0] - 2026-12-01
 
 ### Added

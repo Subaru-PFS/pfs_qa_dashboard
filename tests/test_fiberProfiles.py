@@ -1,7 +1,8 @@
 """Tests for the run report's section on the fiber profiles in use (`fiberProfiles`).
 
-The measurement and the figure are drp_qa's (tested there); here: which calibration is in use, what is read
-and drawn, and that `buildReport` includes the section only with a reader and survives its failures.
+The measurement and the figure are drp_qa's (tested there); here: what is read of the calibrations the
+Butler says are in use, what is drawn and said of them, and that `buildReport` includes the section only
+with a reader and survives its failures.
 """
 
 import base64
@@ -11,45 +12,34 @@ import pandas as pd
 from test_runReport import _science, _tables
 
 from pfs.qa.dashboard import fiberProfiles, runReport
-from pfs.qa.dashboard.fiberProfiles import calibrationsInUse, readProfiles, renderProfiles, wingExcessPng
+from pfs.qa.dashboard.fiberProfiles import readInUse, renderProfiles, wingExcessPng
 
-RUN30, RUN31 = "PFS/calib/run30/fiberProfiles", "PFS/calib/run31/fiberProfiles"
-VISIT0_30, VISIT0_31 = 149068, 153013
+RUN30, RUN31 = "PFS/calib/run30/fiberProfilesGen/1", "PFS/calib/run31/fiberProfilesGen/1"
+BUILD, LATER = "u/me/profiles/run31/new", "u/me/profiles/run32/asis"
 
 #: A fiber over drp_qa's limit of 0.01, and one under it.
 OVER, UNDER = 0.056, 0.002
 
 
-def _metrics(*images) -> pd.DataFrame:
-    """Return `readFiberProfiles` rows for ``(visit, camera, calibVisit0, calibRun)`` images."""
-    rows = [
-        {
-            "visit": visit,
-            "arm": camera[0],
-            "spectrograph": int(camera[1]),
-            "calibVisit0": visit0,
-            "calibRun": run,
-            "metric": metric,
-            "value": 1.0,
-        }
-        for visit, camera, visit0, run in images
-        for metric in ("nProfiles", "maxWingExcess")
-    ]
-    return pd.DataFrame(rows)
+def _inUse(*detectors) -> pd.DataFrame:
+    """Return the calibrations in use, as the Butler lookup gives them, for ``(camera, calibRun)`` pairs."""
+    rows = [{"arm": camera[0], "spectrograph": int(camera[1]), "calibRun": run} for camera, run in detectors]
+    return pd.DataFrame(rows, columns=["arm", "spectrograph", "calibRun"])
 
 
-def _fibers(camera: str, visit0: int, run: str, excess: dict | None = None) -> pd.DataFrame:
-    """Return `readProfileFibers` rows of one detector's calibration: fibers 1-6, the sixth a copy."""
+def _fibers(camera: str, run: str, excess: dict | None = None, collection: str = BUILD) -> pd.DataFrame:
+    """Return `readInUse` rows of one detector's calibration: fibers 1-6, the sixth a copy."""
     excess = excess or {}
     return pd.DataFrame(
         {
             "arm": camera[0],
             "spectrograph": int(camera[1]),
-            "calibVisit0": visit0,
+            "calibVisit0": 153013,
             "calibRun": run,
             "fiberId": range(1, 7),
             "wingExcess": [excess.get(fiberId, UNDER) for fiberId in range(1, 7)],
             "replaced": [fiberId == 6 for fiberId in range(1, 7)],
+            "collection": collection,
         }
     )
 
@@ -60,83 +50,88 @@ def _image(html: str) -> bytes:
     return base64.b64decode(encoded)
 
 
-class TestCalibrationsInUse:
-    def testTheLatestQuartzSaysWhichIsInUse(self):
-        metrics = _metrics(
-            (1001, "r4", VISIT0_30, RUN30),
-            (1002, "r4", VISIT0_30, RUN30),
-            (1005, "r4", VISIT0_31, RUN31),
-            (1001, "b4", VISIT0_30, RUN30),
+def _counts(html: str) -> dict:
+    """Return the section's counts from its heading."""
+    return {name: int(value) for name, value in re.findall(r'data-(over-\w+|unmeasured)="(\d+)"', html)}
+
+
+class _Qadb:
+    """A qadb holding ``fiber_profiles_qa_fiber`` rows of ``(collection, camera, run, processing)`` measurements."""
+
+    def __init__(self, *measurements):
+        from pfs.drp.qa.qadb.tables import PROFILE_FIBER_COLUMNS
+
+        rows = []
+        for collection, camera, run, processing in measurements:
+            for fiberId in range(1, 7):
+                row = dict.fromkeys(PROFILE_FIBER_COLUMNS)
+                row |= {
+                    "collection_name": collection,
+                    "camera_name": camera,
+                    "calib_visit0": 153013,
+                    "calib_run": run,
+                    "fiber_id": fiberId,
+                    "processing_id": processing,
+                    "pfs_visit_id": 156021,
+                    "wing_excess": UNDER,
+                    "replaced": False,
+                    "placeholder": False,
+                }
+                rows.append(row)
+        self.rows = pd.DataFrame(rows, columns=list(PROFILE_FIBER_COLUMNS))
+        self.asked = []
+
+    def query_dataframe(self, sql, params=None):
+        self.asked.append(params)
+        return self.rows[self.rows["calib_run"].isin(params["runs"])].reset_index(drop=True)
+
+
+class TestReadInUse:
+    def testTheLatestMeasurementOfEachCalibrationInUse(self):
+        qadb = _Qadb(
+            (BUILD, "r4", RUN31, 7), (LATER, "r4", RUN31, 9), (BUILD, "b1", RUN31, 7), (BUILD, "r4", RUN30, 3)
         )
-        inUse = calibrationsInUse(metrics).set_index(["arm", "spectrograph", "role"])
-        current = inUse.loc[("r", 4, "current")]
-        assert (current["calibRun"], current["calibVisit0"]) == (RUN31, VISIT0_31)
-        assert (current["firstVisit"], current["lastVisit"], current["nVisits"]) == (1005, 1005, 1)
-        previous = inUse.loc[("r", 4, "previous")]
-        assert (previous["calibRun"], previous["firstVisit"], previous["lastVisit"]) == (RUN30, 1001, 1002)
-        assert previous["nVisits"] == 2
-        # Negative control: a detector measured with one calibration has none before it.
-        assert ("b", 4, "previous") not in inUse.index
-        assert inUse.loc[("b", 4, "current"), "calibRun"] == RUN30
+        fibers = readInUse(qadb, _inUse(("r4", RUN31), ("b1", RUN31)))
+        assert qadb.asked == [{"runs": [RUN31]}]
+        byDetector = fibers.groupby(["arm", "spectrograph"])["collection"].agg(
+            lambda names: sorted(set(names))
+        )
+        # r4's calibration was measured twice: the rows are those loaded last. b1's once.
+        assert byDetector[("r", 4)] == [LATER] and byDetector[("b", 1)] == [BUILD]
+        assert len(fibers) == 12 and set(fibers["calibRun"]) == {RUN31}
 
-    def testDetectorsComeInPanelOrder(self):
-        metrics = _metrics(*((1001, camera, VISIT0_30, RUN30) for camera in ("n2", "m1", "b3", "r1", "b1")))
-        inUse = calibrationsInUse(metrics)
-        assert list(inUse["arm"] + inUse["spectrograph"].astype(str)) == ["b1", "b3", "r1", "n2", "m1"]
-
-    def testNothingMeasured(self):
-        assert calibrationsInUse(_metrics()).empty
+    def testACalibrationNeverMeasuredHasNoRows(self):
+        qadb = _Qadb((BUILD, "r4", RUN30, 3))
+        assert readInUse(qadb, _inUse(("r4", RUN31))).empty
+        # Negative control: another detector's measurement of the same RUN is not this detector's.
+        assert readInUse(_Qadb((BUILD, "b1", RUN31, 7)), _inUse(("r4", RUN31))).empty
+        # Nothing in use: nothing asked of qadb.
+        empty = _Qadb()
+        assert readInUse(empty, _inUse()).empty and empty.asked == []
 
 
 class TestRender:
     def testTheHeadingCountsMeasuredProfilesAndCopiesOverTheLimit(self):
-        metrics = _metrics((1001, "r4", VISIT0_31, RUN31), (1001, "b4", VISIT0_31, RUN31))
-        fibers = pd.concat(
-            [
-                _fibers("r4", VISIT0_31, RUN31, {2: OVER, 3: OVER, 6: OVER}),
-                _fibers("b4", VISIT0_31, RUN31, {1: OVER}),
-            ]
-        )
-        section = renderProfiles(metrics, fibers)
-        assert 'id="fiber-profiles"' in section
-        assert 'data-over-measured="3"' in section and 'data-over-copies="1"' in section
-        assert _image(section)[:4] == b"\x89PNG"
-        assert 'href="/visit/1001"' in section  # the quartz that measured it links to its page
-        # Negative control: with every fiber under the limit none is counted.
-        clean = renderProfiles(
-            metrics, pd.concat([_fibers("r4", VISIT0_31, RUN31), _fibers("b4", VISIT0_31, RUN31)])
-        )
-        assert 'data-over-measured="0"' in clean and 'data-over-copies="0"' in clean
+        fibers = pd.concat([_fibers("r4", RUN31, {2: OVER, 6: OVER}), _fibers("b1", RUN31, {3: OVER})])
+        html = renderProfiles(_inUse(("r4", RUN31), ("b1", RUN31)), fibers)
+        assert _counts(html) == {"over-measured": 2, "over-copies": 1, "unmeasured": 0}
+        assert _image(html).startswith(b"\x89PNG")
+        # Each calibration links to the full report on the collection it was measured into.
+        assert 'href="/profiles?collection=u%2Fme%2Fprofiles%2Frun31%2Fnew"' in html
 
-    def testOnlyTheCalibrationInUseIsCounted(self):
-        metrics = _metrics((1001, "r4", VISIT0_30, RUN30), (1005, "r4", VISIT0_31, RUN31))
-        fibers = pd.concat(
-            [_fibers("r4", VISIT0_30, RUN30, {1: OVER, 2: OVER}), _fibers("r4", VISIT0_31, RUN31, {2: OVER})]
-        )
-        assert 'data-over-measured="1"' in renderProfiles(metrics, fibers)
+    def testADetectorWhoseCalibrationWasNeverMeasuredIsNamed(self):
+        html = renderProfiles(_inUse(("r4", RUN31), ("b1", RUN30)), _fibers("r4", RUN31, {2: OVER}))
+        assert _counts(html) == {"over-measured": 1, "over-copies": 0, "unmeasured": 1}
+        (item,) = [line for line in html.splitlines() if RUN30 in line]
+        assert "b1" in item and "<strong>" in item and "r4" not in item
 
-    def testTheCalibrationBeforeIsDrawnBesideTheOneInUse(self, monkeypatch):
-        drawn = {}
+    def testNothingMeasuredHasNoFigure(self):
+        html = renderProfiles(_inUse(("r4", RUN31)), _fibers("r4", RUN31).head(0))
+        assert _counts(html) == {"over-measured": 0, "over-copies": 0, "unmeasured": 1}
+        assert "data:image/png" not in html
 
-        def draw(fibers, previous=None):
-            drawn["fibers"], drawn["previous"] = fibers, previous
-            return b"\x89PNG figure"
-
-        monkeypatch.setattr(fiberProfiles, "wingExcessPng", draw)
-        metrics = _metrics((1001, "r4", VISIT0_30, RUN30), (1005, "r4", VISIT0_31, RUN31))
-        fibers = pd.concat([_fibers("r4", VISIT0_30, RUN30), _fibers("r4", VISIT0_31, RUN31)])
-        renderProfiles(metrics, fibers)
-        assert set(drawn["fibers"]["calibRun"]) == {RUN31} and set(drawn["previous"]["calibRun"]) == {RUN30}
-        # Negative control: with one calibration in the run there is none before to draw.
-        renderProfiles(_metrics((1005, "r4", VISIT0_31, RUN31)), _fibers("r4", VISIT0_31, RUN31))
-        assert drawn["previous"] is None
-
-    def testNothingToDrawIsBlank(self):
-        metrics = _metrics((1001, "r4", VISIT0_31, RUN31))
-        assert renderProfiles(_metrics(), _fibers("r4", VISIT0_31, RUN31)) == ""
-        assert renderProfiles(metrics, _fibers("r4", VISIT0_31, RUN31).head(0)) == ""
-        # The fibers of another calibration than the one in use.
-        assert renderProfiles(metrics, _fibers("r4", VISIT0_30, RUN30)) == ""
+    def testNothingInUseIsBlank(self):
+        assert renderProfiles(_inUse(), _fibers("r4", RUN31).head(0)) == ""
 
     def testTheSameFibersAreDrawnOnce(self, monkeypatch):
         from pfs.drp.qa.plotting import fiberProfiles as plotting
@@ -150,44 +145,17 @@ class TestRender:
 
         monkeypatch.setattr(plotting, "plotWingExcess", counting)
         fiberProfiles._CACHE.clear()
-        fibers = _fibers("r4", VISIT0_31, RUN31, {2: OVER})
+        fibers = _fibers("r4", RUN31, {2: OVER})
         first = wingExcessPng(fibers)
         assert wingExcessPng(fibers.copy()) == first and len(calls) == 1
         # Negative control: other fibers are another figure.
-        wingExcessPng(_fibers("r4", VISIT0_31, RUN31, {3: OVER}))
+        wingExcessPng(_fibers("r4", RUN31, {3: OVER}))
         assert len(calls) == 2
-
-
-def testReadProfilesReadsTheFibersOfTheCalibrationsInUse(monkeypatch):
-    from pfs.drp.qa.qadb import reader
-
-    metrics = _metrics((1001, "r4", VISIT0_30, RUN30), (1005, "r4", VISIT0_31, RUN31))
-    asked = {}
-
-    def readFiberProfiles(qadb, collection, first, last):
-        asked["metrics"] = (qadb, collection, first, last)
-        return metrics
-
-    def readProfileFibers(qadb, collection, calibrations):
-        asked["fibers"] = (qadb, collection)
-        asked["calibrations"] = calibrations
-        return _fibers("r4", VISIT0_31, RUN31)
-
-    monkeypatch.setattr(reader, "readFiberProfiles", readFiberProfiles)
-    monkeypatch.setattr(reader, "readProfileFibers", readProfileFibers)
-    read, fibers = readProfiles("qadb", "qaActor/reductions", 1000, None)
-    assert asked["metrics"] == ("qadb", "qaActor/reductions", 1000, reader.LAST_VISIT)
-    assert read is metrics and len(fibers) == 6
-    assert asked["fibers"] == ("qadb", "qaActor/reductions")  # the fibers as this collection measured them
-    assert sorted(asked["calibrations"]["calibRun"]) == [RUN30, RUN31]
-    # No range given: every visit.
-    readProfiles("qadb", "qaActor/reductions")
-    assert asked["metrics"][2:] == (reader.FIRST_VISIT, reader.LAST_VISIT)
 
 
 class TestBuildReport:
     def read(self):
-        return _metrics((1001, "r4", VISIT0_31, RUN31)), _fibers("r4", VISIT0_31, RUN31, {2: OVER})
+        return _inUse(("r4", RUN31)), _fibers("r4", RUN31, {2: OVER})
 
     def testTheSectionNeedsAReader(self):
         tables = _tables((1001, "r4", "trace", _science()))
@@ -207,7 +175,7 @@ class TestBuildReport:
         assert record.exc_info is None and "LINE 3" not in record.getMessage()
 
     def testAFigureThatFailsLeavesThePage(self, monkeypatch):
-        def boom(metrics, fibers):
+        def boom(calibrations, fibers):
             raise ValueError("no figure")
 
         monkeypatch.setattr(fiberProfiles, "renderProfiles", boom)

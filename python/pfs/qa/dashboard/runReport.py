@@ -1386,9 +1386,10 @@ def buildReport(
         restart; ``start``/``end`` span the run of ``info``'s visit times. When given they supersede
         the ``listing``/``normalValues`` frames, which stay for one-shot callers (a report, the tests).
     readProfiles : callable, optional
-        ``readProfiles()``, the ``fiberProfiles`` calibration's numbers in qadb
-        (`pfs.qa.dashboard.fiberProfiles.readProfiles`), read each build for the section on the
-        fiber profiles in use; None omits that section, as for a snapshot.
+        ``readProfiles()``, the ``fiberProfiles`` calibrations in use (which the Butler says) and what
+        qadb holds measured of them (`pfs.qa.dashboard.fiberProfiles.readInUse`), read each build for
+        the section on the fiber profiles in use; None omits that section, as for a snapshot or a
+        server without a Butler.
     """
     offsets = _calibrationOffsets(tables)  # shared by measure (science) and calibrationDrift (calibs)
     images = measure(tables, offsets=offsets)
@@ -1427,7 +1428,7 @@ def _fiberProfilesSection(readProfiles: Callable[[], tuple[pd.DataFrame, pd.Data
     if readProfiles is None:
         return ""
     try:
-        metrics, fibers = readProfiles()
+        calibrations, fibers = readProfiles()
     except Exception as error:
         _log.warning(
             "Reading the fiber profiles failed; omitting the section: %s", str(error).splitlines()[0]
@@ -1436,7 +1437,7 @@ def _fiberProfilesSection(readProfiles: Callable[[], tuple[pd.DataFrame, pd.Data
     try:
         from pfs.qa.dashboard.fiberProfiles import renderProfiles
 
-        return renderProfiles(metrics, fibers)
+        return renderProfiles(calibrations, fibers)
     except Exception:
         _log.exception("Building the fiber-profiles section failed; omitting it")
         return ""
