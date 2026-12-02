@@ -8,6 +8,18 @@ or the Python API.
 
 ## [Unreleased]
 
+### Added
+
+- **Reports on the `fiberProfiles` calibrations measured when they were built** (PIPE2D-2050): `/profiles`
+  lists the collections qadb holds a measured calibration for, and `/profiles?collection=<name>` reports on
+  one, set against another with `&previous=<name>`. The text is drp_qa's own report rendered as HTML (what
+  to do before certifying, the fibers over the limit, the detectors). The figures are fetched as the page is
+  scrolled: the wing excess along the slits; per arm, a mosaic of drp_stella's per-swath statistics; per
+  detector, each statistic as a histogram and a map with one cell per fiber and swath; and, with `--butler`,
+  each detector's profile shapes. They take the place of the figures of drp_qa's
+  `examples/check_fiberProfiles.ipynb`. Needs `spt_qa_database` revision `444dffd1356e` (0.10.0) and the
+  drp_qa release of PIPE2D-2050. Live only (`serve --collection`).
+
 ## [0.20.0] - 2026-12-01
 
 ### Added

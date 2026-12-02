@@ -29,6 +29,20 @@ three share one stylesheet (`data/theme.css`). A visit takes the worst verdict a
   measured profiles and the copies over drp_qa's limit marked apart (`pfs.qa.dashboard.fiberProfiles`, drawn
   by drp_qa's `plotWingExcess` from qadb's `fiber_profiles_qa` and `fiber_profiles_qa_fiber`).
 
+- **The fiber-profiles calibration reports** (`/profiles`) — a `fiberProfiles` calibration is measured once, when
+  it is built (`drpQa.py calib profiles run`, which loads it into qadb under the collection it was measured
+  into). `/profiles` lists those collections; `/profiles?collection=<name>` reports on one, and with
+  `&previous=<name>` sets it against another, the calibration in force. The text is drp_qa's own report
+  (`calibProfiles.buildProfileReport`: what to do before certifying, the fibers over the limit, the profiles far
+  below zero, each detector's numbers), so the page and `drpQa.py calib profiles report` say the same. Under it
+  are the figures, drawn by drp_qa's `plotting.fiberProfiles` and fetched as the page is scrolled: every fiber's
+  wing excess along the slits; per arm, a mosaic of drp_stella's per-swath statistics (a statistic per column, a
+  spectrograph per row, one range per statistic); and per detector, each statistic as a histogram and a map
+  with one cell per fiber and swath (qadb's `fiber_profiles_qa_swath`). With `--butler`, each detector also has
+  its profile shapes: every fiber's profile overlaid with the worst named, and 25 fibers swath by swath. Those
+  are the calibration itself, read from the Butler, not from qadb. Live only (`serve --collection`), on a qadb
+  connection of its own (`pfs.qa.dashboard.profileReport`).
+
 - **The per-visit page** (`/visit/<n>`) — one visit over all its detectors: the header (time, exposure, kind and
   lamp, IIC sequence and how it ended, overall verdict), each detector's verdict and the gate's reason, a metric ×
   camera grid of the stored values (medFWHM, lines per fiber, pct flagged, trace centre, offsets, km/s residual)

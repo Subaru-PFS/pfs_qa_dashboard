@@ -1764,6 +1764,8 @@ def routes(
     night: Callable[[str], str] | None = None,
     extraction: Callable[[int, str], bytes | None] | None = None,
     extractionPdf: Callable[[int, str], bytes | None] | None = None,
+    profiles: Callable[[str | None, str | None], str] | None = None,
+    profileFigure: Callable[[str, str, str | None], bytes | None] | None = None,
 ) -> list[tuple[str, type]]:
     """Return the Tornado routes serving a `ReportCache`: its pages, and `status` at ``/status``.
 
@@ -1794,6 +1796,14 @@ def routes(
     extractionPdf : callable, optional
         ``extractionPdf(n, camera)`` returns a detector's extraction-QA detail PDF as bytes, or None;
         served at ``/visit/<n>/extraction/<camera>.pdf`` (the "detail (PDF)" link beside each plot).
+    profiles : callable, optional
+        ``profiles(collection, previous)`` returns the report on the ``fiberProfiles`` calibration measured
+        into ``collection``, set against ``previous`` when given, or the list of those measured when
+        ``collection`` is None (`pfs.qa.dashboard.profileReport`); served at ``/profiles``, the collections
+        as query parameters. It reads qadb on the request, so it is answered off the event loop.
+    profileFigure : callable, optional
+        ``profileFigure(collection, name, previous)`` returns one of its figures as PNG bytes, or None;
+        served at ``/profiles/figure/<name>.png``.
     """
     from concurrent.futures import ThreadPoolExecutor
 
@@ -1835,6 +1845,39 @@ def routes(
                 self.write(night(date))
 
         handlers.append((r"/night/(\d{4}-\d{2}-\d{2})", NightHandler))
+
+    if profiles is not None:
+        profilePool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="profiles")
+
+        class ProfilesHandler(RequestHandler):
+            async def get(self) -> None:
+                collection = self.get_argument("collection", None) or None
+                previous = self.get_argument("previous", None) or None
+                page = await IOLoop.current().run_in_executor(profilePool, profiles, collection, previous)
+                self.set_header("Content-Type", "text/html; charset=utf-8")
+                self.set_header("Cache-Control", "no-cache")
+                self.write(page)
+
+        handlers.append((r"/profiles", ProfilesHandler))
+        if profileFigure is not None:
+
+            class ProfileFigureHandler(RequestHandler):
+                async def get(self, name: str) -> None:
+                    collection = self.get_argument("collection", None)
+                    previous = self.get_argument("previous", None) or None
+                    data = None
+                    if collection:
+                        data = await IOLoop.current().run_in_executor(
+                            profilePool, profileFigure, collection, name, previous
+                        )
+                    if data is None:
+                        self.set_status(404)
+                        return
+                    self.set_header("Content-Type", "image/png")
+                    self.set_header("Cache-Control", "no-cache")
+                    self.write(data)
+
+            handlers.append((r"/profiles/figure/([A-Za-z]+(?:-[brnm][1-4]?)?)\.png", ProfileFigureHandler))
 
     # The Butler-backed routes render or read a detector's dataset on the request, so each answers off the
     # event loop on its own small thread pool; the pages already shown are never held up.

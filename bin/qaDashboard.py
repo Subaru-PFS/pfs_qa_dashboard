@@ -398,6 +398,46 @@ def butlerExtraction(args: argparse.Namespace, sliceStore):
     return ExtractionImages(readStats, readImagePdf, context)
 
 
+def profileFigures(args: argparse.Namespace):
+    """Return the `ProfileFigures` behind the fiber-profiles calibration reports (``/profiles``).
+
+    It reads qadb on a connection of its own, so a report never waits on the refresh thread's reads. With
+    ``--butler`` it also draws each detector's profile shapes, from the ``fiberProfiles`` calibration the
+    measured collection resolves: the only stack-bound part, behind a lock.
+    """
+    from pfs.qa.dashboard.profileReport import ProfileFigures
+    from pfs.utils.database.qadb import QaDB
+
+    qadb = QaDB(host=args.qadb_host, port=args.qadb_port, dbname=args.qadb_dbname, user=args.qadb_user)
+    readShapes = None
+    if args.butler:
+        import threading
+
+        from lsst.daf.butler import Butler
+
+        from pfs.drp.qa.comparison.butlerQueries import findFiberProfiles
+        from pfs.drp.qa.metrics.fiberProfiles import iterProfiles
+
+        butler = Butler(args.butler, writeable=False)
+        lock = threading.Lock()
+
+        def readShapes(collection: str, visit: int, arm: str, spectrograph: int):
+            with lock:
+                try:
+                    found = findFiberProfiles(butler, collection, [int(visit)], args.instrument)
+                    refs = [
+                        row["ref"]
+                        for row in found
+                        if (row["arm"], row["spectrograph"]) == (arm, spectrograph)
+                    ]
+                    return list(iterProfiles(butler.get(refs[0]))) if refs else None
+                except (LookupError, FileNotFoundError):
+                    # The collection, or the calibration's file, is gone: no shapes, not a 500.
+                    return None
+
+    return ProfileFigures(qadb, readShapes)
+
+
 def serve(args: argparse.Namespace) -> None:
     """Serve the night page (``/``) and the run report (``/run``) of a collection or a snapshot."""
     # One line per request, with the client's address: shows whether a browser reached the server.
@@ -498,10 +538,23 @@ def serve(args: argparse.Namespace) -> None:
             tables, info=cache.info, title=args.title, source=source, night=date, runUrl="/run"
         ).html
 
+    figures = profileFigures(args) if args.collection else None
+
+    def profilesPage(collection: str | None, previous: str | None) -> str:
+        """Build the list of measured fiberProfiles calibrations, or the report on one, from qadb."""
+        from pfs.qa.dashboard.profileReport import buildProfileIndex, buildProfilePage
+
+        if collection is None:
+            return buildProfileIndex(figures.listing())
+        fibers, metrics = figures.measured(collection)
+        before = figures.measured(previous) if previous else (None, None)
+        return buildProfilePage(collection, fibers, metrics, previous, *before, shapes=figures.shapes)
+
     mounts = {"/": "night", "/run": "report"}
     print(
-        f"Serving the night page at http://{args.address}:{args.port}/ (past nights at /night/<date>) "
-        "and the run report at /run",
+        f"Serving the night page at http://{args.address}:{args.port}/ (past nights at /night/<date>), "
+        "the run report at /run"
+        + (" and the fiber-profiles calibration reports at /profiles" if figures else ""),
         flush=True,
     )
     listen(
@@ -514,6 +567,8 @@ def serve(args: argparse.Namespace) -> None:
                 night=nightPage,
                 extraction=extractionImages.png if extractionImages is not None else None,
                 extractionPdf=extractionImages.pdf if extractionImages is not None else None,
+                profiles=profilesPage if figures is not None else None,
+                profileFigure=figures.png if figures is not None else None,
             )
         ),
         args.address,
