@@ -8,6 +8,24 @@ or the Python API.
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-02
+
+### Changed
+
+- **The run report's calibration-set section shows the run's calibration set and what was taken after it**
+  (PIPE2D-2053): it showed every arc and trace taken as a set as a "set event", which in Run31 was 149 visits in
+  five events, with arcs behind the black dots, one-fiber-group arcs and engineering-fiber tests among them. An
+  event now holds recipe exposures only (drp_qa's `calibInputs.recipeSequences`: the recipe's lamps, on the home
+  design, in one of its two camera configurations): for Run31, 89 visits in four events. The one that holds the
+  run's calibration set (`calibInputs.calibrationSet`, the first complete take of the recipe, as
+  `drpQa.py calib inputs` takes it) is headed *Calibration set* and says where it is short of the recipe; the
+  others are headed *Taken after the set*. Needs drp_qa 0.24.0. `qaDashboard.py` reads the designs' names with
+  the visit listing (`readListingWithDesigns`): only the home and one-fiber-group designs' names leave the opdb.
+
+### Fixed
+
+- **A calibration-set note's bold is drawn bold** (PIPE2D-2053): the notes showed drp_qa's Markdown asterisks.
+
 ## [0.20.0] - 2026-12-01
 
 ### Added

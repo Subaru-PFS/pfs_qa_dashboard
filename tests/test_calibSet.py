@@ -28,16 +28,18 @@ def testRenderShowsGoNoGoAndMissing():
     event = _event(
         {("n4", 1001): "no-go", ("n3", 1001): "missing"},
         [(1001, "halogen", 1, 3), (1002, "halogen", 2, 3)],
-        notes=["Leave out: n4 1001 (reserved RMS off)."],
+        notes=["Leave out: n4 1001 (reserved RMS off).", "**Leave out n4 on 1001**: gate FAIL."],
     )
     html = renderCalibSet([event])
+    # A note's Markdown bold is drawn bold, not shown as asterisks.
+    assert "<strong>Leave out n4 on 1001</strong>: gate FAIL." in html and "**" not in html
     assert "Calibration set: go/no-go per detector" in html
     assert "setcell nogo" in html and "✕" in html  # the no-go cell is marked
     assert "setcell miss" in html  # the missing cell
     assert "Leave out: n4 1001 (reserved RMS off)." in html  # the notes
     assert "1 no-go" in html  # the event's no-go chip
     assert '<a href="/visit/1001">1001</a>' in html  # the visit links to its page
-    assert '<details class="setevent" open>' in html  # an event with a no-go opens
+    assert 'data-event="after" open>' in html  # an event with a no-go opens
     # Negative control: only the one cell is no-go, not the whole grid.
     assert html.count("setcell nogo") == 1
 
@@ -45,8 +47,87 @@ def testRenderShowsGoNoGoAndMissing():
 def testAllGoEventCollapsesByDefault():
     event = _event({}, [(1001, "halogen", 1, 3), (1002, "halogen", 2, 3)])
     html = renderCalibSet([event])
-    assert '<details class="setevent">' in html  # no " open": an all-go event starts collapsed
+    assert 'data-event="after">' in html  # no " open": an all-go event starts collapsed
     assert "all go" in html
+
+
+def _listing(rows):
+    """Return an opdb visit listing, with ``design_name`` as ``qaDashboard.py`` reads it."""
+    from pfs.drp.qa.comparison.queries import LISTING_COLUMNS
+
+    frame = pd.DataFrame(rows).reindex(columns=[*LISTING_COLUMNS, "design_name"])
+    for column in ("iic_sequence_id", "group_id", "pfs_design_id"):
+        frame[column] = frame[column].astype("Int64")
+    frame["time_exp_start"] = pd.to_datetime(frame["time_exp_start"])
+    return frame
+
+
+def _take(
+    first,
+    when,
+    group,
+    design=1,
+    name="cobraHome",
+    lamps=("halogen", "argon", "xenon", "krypton", "hgcd", "neon"),
+):
+    """Return two exposures of each lamp, a sequence per lamp, on every arm (the full-slit recipe)."""
+    rows = []
+    for k, lamp in enumerate(lamps):
+        kind = "scienceTrace" if lamp == "halogen" else "scienceArc"
+        for i in range(2):
+            rows.append(
+                {
+                    "pfs_visit_id": first + 2 * k + i,
+                    "time_exp_start": pd.Timestamp(when) + pd.Timedelta(minutes=2 * k + i),
+                    "exptime": 30.0,
+                    "exp_type": "flat" if lamp == "halogen" else "arc",
+                    "iic_sequence_id": first + k,
+                    "sequence_type": kind,
+                    "sequence_name": "Trace" if lamp == "halogen" else f"Arc: {lamp}",
+                    "group_id": group,
+                    "cmd_str": f"iic {kind} {lamp}=5 duplicate=2",
+                    "pfs_design_id": design,
+                    "cameras": "b1,r1,n1",
+                    "design_name": name,
+                }
+            )
+    return rows
+
+
+def testEventsAreTheCalibrationSetAndWhatWasTakenAfterIt():
+    """The recipe on the home design: the run's first complete take is the set, later takes are after it."""
+    listing = _listing(
+        [
+            *_take(1000, "2026-10-31 03:30", group=1),  # the calibration set
+            *_take(1100, "2026-10-31 19:00", group=2, lamps=("hgcd",)),  # HgCd taken again that evening
+            *_take(
+                1200, "2026-11-20 19:00", group=3, design=2, name=None
+            ),  # the recipe behind the black dots
+            *_take(1300, "2026-11-26 04:00", group=4),  # a second complete take
+        ]
+    )
+    tables = _tables((1000, "b1", "trace", _science()))
+    # One trace of the set has its lines counted, as a measured exposure does.
+    counted = {"visit": 1000, "arm": "b", "spectrograph": 1, "reference": "visit", "description": "Trace"}
+    lines = pd.DataFrame([counted | {"statusType": "BOTH", "metric": "nLines", "value": 2.0e6}])
+    tables["dmLineResidualMetrics"] = pd.concat([tables["dmLineResidualMetrics"], lines], ignore_index=True)
+    events = calibSet.calibSetEvents(listing, tables)
+    assert [(event.isCalibrationSet, sorted(event.visits["visit"])) for event in events] == [
+        (True, list(range(1000, 1012))),
+        (False, [1100, 1101]),
+        (False, list(range(1300, 1312))),
+    ]
+    # The set is two traces short of the recipe's ten, and one exposure short per lamp: its event says so.
+    assert any("2 of 10" in note for note in events[0].notes)
+    assert not any("of 10" in note for note in events[1].notes + events[2].notes)
+    html = renderCalibSet(events)
+    assert html.count('data-event="set"') == 1 and html.count('data-event="after"') == 2
+    # Negative control: the black-dot exposures are arcs and traces taken as a set, and were an event of
+    # their own before; on the home design they are one again.
+    asHome = listing.assign(design_name="cobraHome")
+    assert len(calibSet.calibSetEvents(asHome, tables)) == 4
+    # Without the designs' names nothing is known to be on the home design: no event.
+    assert calibSet.calibSetEvents(listing.drop(columns="design_name"), tables) == []
 
 
 def testRenderEmptyIsBlank():
