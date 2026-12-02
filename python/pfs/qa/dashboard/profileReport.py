@@ -207,14 +207,27 @@ def buildProfileIndex(listing: pd.DataFrame) -> str:
     -------
     `str`
         A stand-alone HTML document: a row per collection, linking to its report, with a form to set
-        one against another.
+        one against another. A candidate (``<prefix>/candidate``, as ``drpQa.py calib profiles run``
+        names it) links to its report set against what was measured beside it: ``<prefix>/previous``,
+        or else ``<prefix>/inForce``.
     """
+    from pfs.drp.qa.comparison.candidates import CANDIDATE, IN_FORCE, PREVIOUS
+
+    measured = {str(name) for name in listing["collection"]}
     rows = []
     for row in listing.itertuples():
-        name = html.escape(str(row.collection))
+        collection = str(row.collection)
+        name = html.escape(collection)
+        # A candidate is set against what the command measured beside it under the same prefix: the
+        # collection named for that, or else the calibration in force.
+        prefix, _, last = collection.rpartition("/")
+        siblings = [f"{prefix}/{other}" for other in (PREVIOUS, IN_FORCE)] if last == CANDIDATE else []
+        against = next((other for other in siblings if other in measured), None)
+        reference = f"<code>{html.escape(against)}</code>" if against else ""
         rows.append(
-            f'<tr data-collection="{name}"><td><a href="{html.escape(_pageUrl(str(row.collection)))}">'
-            f"<code>{name}</code></a></td><td>{int(row.detectors)}</td><td>{int(row.profiles)}</td>"
+            f'<tr data-collection="{name}" data-against="{html.escape(against or "")}"><td>'
+            f'<a href="{html.escape(_pageUrl(collection, against))}"><code>{name}</code></a></td>'
+            f"<td>{reference}</td><td>{int(row.detectors)}</td><td>{int(row.profiles)}</td>"
             f'<td><a href="/visit/{int(row.visit)}">{int(row.visit)}</a></td></tr>'
         )
     options = "".join(
@@ -222,7 +235,7 @@ def buildProfileIndex(listing: pd.DataFrame) -> str:
         for name in listing["collection"]
     )
     table = (
-        '<div class="tablewrap"><table id="measured"><thead><tr><th>measured into</th><th>detectors</th>'
+        '<div class="tablewrap"><table id="measured"><thead><tr><th>measured into</th><th>set against</th><th>detectors</th>'
         "<th>profiles</th><th>resolved for visit</th></tr></thead><tbody>"
         + "".join(rows)
         + "</tbody></table></div>"
@@ -290,8 +303,8 @@ def buildProfilePage(
         )
         return _document(title, body)
     against = previous if previous and previousFibers is not None and not previousFibers.empty else None
-    # The report names each calibration by a label: the last part of its collection, as the command's labels
-    # are, or the whole name when the two end alike.
+    # The report names each calibration by a label: the last part of its collection, which is the command's
+    # own name for it (candidate, inForce, previous), or the whole name when the two end alike.
     label, before = collection.rstrip("/").rsplit("/", 1)[-1], (against or "").rstrip("/").rsplit("/", 1)[-1]
     if not against or label == before or not label or not before:
         label, before = collection, against

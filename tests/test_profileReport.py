@@ -164,8 +164,28 @@ class TestPages:
         assert re.findall(r'<tr data-collection="([^"]+)"', page) == [NEW, ASIS]
         assert 'href="/profiles?collection=u%2Fme%2Fprofiles%2Frun31%2Fnew"' in page
         assert 'id="compare"' in page
+        # Negative control: collections not named as the command names them are not paired.
+        assert set(re.findall(r'data-against="([^"]*)"', page)) == {""}
         empty = buildProfileIndex(listing.iloc[0:0])
         assert "data-collection" not in empty and 'id="compare"' not in empty and 'id="measured"' in empty
+
+    def testACandidateIsLinkedAgainstWhatWasMeasuredBesideIt(self):
+        names = [
+            "u/me/a/candidate",
+            "u/me/a/inForce",
+            "u/me/b/candidate",
+            "u/me/b/inForce",
+            "u/me/b/previous",
+        ]
+        names += ["u/me/c/candidate"]
+        listing = pd.DataFrame({"collection": names, "detectors": 16, "profiles": 9576, "visit": 156021})
+        page = buildProfileIndex(listing)
+        against = dict(re.findall(r'<tr data-collection="([^"]+)" data-against="([^"]*)"', page))
+        # The calibration in force; a collection named in its place comes first; nothing beside it, nothing.
+        assert against["u/me/a/candidate"] == "u/me/a/inForce"
+        assert against["u/me/b/candidate"] == "u/me/b/previous"
+        assert against["u/me/c/candidate"] == "" and against["u/me/a/inForce"] == ""
+        assert 'href="/profiles?collection=u%2Fme%2Fa%2Fcandidate&amp;previous=u%2Fme%2Fa%2FinForce"' in page
 
     def testTheReportAsksForAFigurePerArmAndDetector(self):
         fibers, metrics = _measured("b1", "r3", "r4", excess={1960: 0.19})

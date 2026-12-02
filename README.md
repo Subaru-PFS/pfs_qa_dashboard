@@ -33,8 +33,10 @@ three share one stylesheet (`data/theme.css`). A visit takes the worst verdict a
 
 - **The fiber-profiles calibration reports** (`/profiles`) — a `fiberProfiles` calibration is measured once, when
   it is built (`drpQa.py calib profiles run`, which loads it into qadb under the collection it was measured
-  into). `/profiles` lists those collections; `/profiles?collection=<name>` reports on one, and with
-  `&previous=<name>` sets it against another, the calibration in force. The text is drp_qa's own report
+  into: `<prefix>/candidate`, and `<prefix>/inForce` for the calibration in force). `/profiles` lists those
+  collections; `/profiles?collection=<name>` reports on one, and with `&previous=<name>` sets it against
+  another. The list links a candidate to its report set against what was measured beside it
+  (`<prefix>/previous`, or else `<prefix>/inForce`). The text is drp_qa's own report
   (`calibProfiles.buildProfileReport`: what to do before certifying, the fibers over the limit, the profiles far
   below zero, each detector's numbers), so the page and `drpQa.py calib profiles report` say the same. Under it
   are the figures, drawn by drp_qa's `plotting.fiberProfiles` and fetched as the page is scrolled: every fiber's
