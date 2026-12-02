@@ -184,6 +184,20 @@ def runWindow(start, end):
     return start - pd.Timedelta(days=1), end + pd.Timedelta(days=1)
 
 
+def readListingWithDesigns(opdb, start, end):
+    """Return the opdb visit listing over ``[start, end)``, with the designs' names in ``design_name``.
+
+    The calibration-set section needs to know which exposures were taken on the home design. Only the
+    home and one-fiber-group designs' names come back from the opdb (`readDesignNames` filters there):
+    a science design's row has none.
+    """
+    from pfs.drp.qa.comparison.queries import readDesignNames, readVisitListing
+
+    listing = readVisitListing(opdb, start, end)
+    names = readDesignNames(opdb, listing["pfs_design_id"].dropna().unique())
+    return listing.merge(names, on="pfs_design_id", how="left")
+
+
 def readRunListing(opdb, times):
     """Return the opdb visit listing over the run of ``times`` (HST), or None when there is no opdb or no time."""
     import pandas as pd
@@ -193,9 +207,7 @@ def readRunListing(opdb, times):
     span = pd.to_datetime(pd.Series(list(times))).dropna()
     if span.empty:
         return None
-    from pfs.drp.qa.comparison.queries import readVisitListing
-
-    return readVisitListing(opdb, *runWindow(span.min(), span.max()))
+    return readListingWithDesigns(opdb, *runWindow(span.min(), span.max()))
 
 
 def calibSetInputs(opdb, qadb, collection, times):
@@ -414,7 +426,6 @@ def serve(args: argparse.Namespace) -> None:
     from pfs.qa.dashboard.visitPage import buildVisitPage
 
     if args.collection:
-        from pfs.drp.qa.comparison.queries import readVisitListing
         from pfs.drp.qa.qadb.reader import readNormalValues as readNormalValuesDb
         from pfs.qa.dashboard.agConditions import readSeeing as readSeeingDb
         from pfs.qa.dashboard.agConditions import readTransparency as readTransparencyDb
@@ -429,7 +440,9 @@ def serve(args: argparse.Namespace) -> None:
         # Read the set's inputs each build (not frozen at serve start), so a later rebuild set or
         # newly-accepted normal values appear without a restart.
         readListing = (
-            None if opdb is None else (lambda start, end: readVisitListing(opdb, *runWindow(start, end)))
+            None
+            if opdb is None
+            else (lambda start, end: readListingWithDesigns(opdb, *runWindow(start, end)))
         )
         # The set section needs the opdb listing, so without an opdb neither reader is used.
         readNormalValues = None if opdb is None else (lambda: readNormalValuesDb(qadb, args.collection))
