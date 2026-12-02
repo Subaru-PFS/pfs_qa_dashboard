@@ -29,7 +29,13 @@ three share one stylesheet (`data/theme.css`). A visit takes the worst verdict a
   above its slit neighbors along the slits, one panel per arm, with the measured profiles and the copies over
   drp_qa's limit marked apart, a link to the full report on it, and the detectors whose calibration in use was
   never measured (`pfs.qa.dashboard.fiberProfiles`, drawn by drp_qa's `plotWingExcess` from qadb's
-  `fiber_profiles_qa_fiber`).
+  `fiber_profiles_qa_fiber`). With the opdb it
+  shows the **calibration set**: the run's first complete take of the calibration recipe (drp_qa's
+  `calibInputs.calibrationSet`, as `drpQa.py calib inputs` takes it), a go or no-go per exposure and detector,
+  and where it is short of the recipe's exposures. The recipe exposures taken as a set before or after it (an
+  attempt given up, a lamp taken again, a later set) are events of their own below it; a run with no complete
+  take has no set. Only recipe exposures are shown: not arcs behind the black dots, with one fiber group lit or
+  through the engineering fibers (`pfs.qa.dashboard.calibSet`).
 
 - **The fiber-profiles calibration reports** (`/profiles`) — a `fiberProfiles` calibration is measured once, when
   it is built (`drpQa.py calib profiles run`, which loads it into qadb under the collection it was measured
@@ -134,8 +140,9 @@ python bin/qaDashboard.py serve --snapshot <dir> --debug
 
 ## Running it
 
-The dashboard needs drp_qa 0.5.0 or later (`pfs.drp.qa`, with `pfs.drp.qa.qadb.reader.readGate` and the gate's
-`metrics.registry`), for a qadb at spt_qa_database 0.6.0, and pfs_utils importable: set up in the LSST/PFS stack,
+The dashboard needs drp_qa 0.24.1 or later (`pfs.drp.qa`, with `pfs.drp.qa.qadb.reader.readGate`, the gate's
+`metrics.registry` and `comparison.calibInputs.calibrationSet`; with an earlier one the run report has no
+calibration-set section, and logs why), for a qadb at spt_qa_database 0.6.0, and pfs_utils importable: set up in the LSST/PFS stack,
 or their checkouts' `python/` on `PYTHONPATH`. Stack-free, [uv](https://docs.astral.sh/uv/) makes `.venv` from
 `pyproject.toml` on its own Python, apart from the system's:
 
