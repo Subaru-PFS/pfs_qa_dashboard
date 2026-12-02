@@ -104,13 +104,45 @@ def readMeasured(qadb: Any, collection: str) -> tuple[pd.DataFrame, pd.DataFrame
     return fibers, latest.reset_index(drop=True)
 
 
+#: The addresses the renderer makes into a link or an image: a path of this site, or a web address. Anything
+#: else (``javascript:``, ``data:``) stays text.
+_SAFE_URL = re.compile(r"(?:/(?!/)|https?://)[^\s<>\"']*\Z")
+
+
+def _markup(text: str) -> str:
+    """Return a stretch of Markdown outside code spans as HTML: escaped, with bold, images and links."""
+
+    def image(match: re.Match) -> str:
+        alt, url = match.group(1), html.unescape(match.group(2))
+        if not _SAFE_URL.match(url):
+            return match.group(0)
+        return f'<img alt="{alt}" src="{html.escape(url)}" loading="lazy">'
+
+    def link(match: re.Match) -> str:
+        label, url = match.group(1), html.unescape(match.group(2))
+        if not _SAFE_URL.match(url):
+            return match.group(0)
+        return f'<a href="{html.escape(url)}">{label}</a>'
+
+    # Escaped first, quotes too: what a pattern then takes as an attribute's value cannot close the attribute.
+    text = html.escape(text)
+    text = re.sub(r"!\[([^\]]*)\]\(([^)\s]+)\)", image, text)
+    text = re.sub(r"(?<!!)\[([^\]]+)\]\(([^)\s]+)\)", link, text)
+    return re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", text)
+
+
 def _inline(text: str) -> str:
-    """Return one line of Markdown as HTML: escaped, with bold, code, images and links."""
-    text = html.escape(text, quote=False)
-    text = re.sub(r"!\[([^\]]*)\]\(([^)\s]+)\)", r'<img alt="\1" src="\2" loading="lazy">', text)
-    text = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", r'<a href="\2">\1</a>', text)
-    text = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", text)
-    return re.sub(r"`([^`]+)`", r"<code>\1</code>", text)
+    """Return one line of Markdown as HTML: escaped, with bold, code, images and links.
+
+    The report's names (collections, RUNs) come from a query string and from qadb, so nothing of the
+    line is trusted: a code span is literal text, an attribute's value is escaped, and only a path of
+    this site or a web address becomes a link or an image.
+    """
+    parts = re.split(r"(`[^`]+`)", text)
+    return "".join(
+        f"<code>{html.escape(part[1:-1])}</code>" if index % 2 else _markup(part)
+        for index, part in enumerate(parts)
+    )
 
 
 def markdownToHtml(markdown: str) -> str:
@@ -308,15 +340,25 @@ def buildProfilePage(
     label, before = collection.rstrip("/").rsplit("/", 1)[-1], (against or "").rstrip("/").rsplit("/", 1)[-1]
     if not against or label == before or not label or not before:
         label, before = collection, against
+
+    def literal(name: str) -> str:
+        # A backtick would end the code span the name is shown in, and a pipe the table cell.
+        return name.replace("`", "'").replace("|", "/")
+
+    def plain(name: str) -> str:
+        # A label is read as Markdown in the report's headings: only what a collection's name is made of.
+        return re.sub(r"[^\w./+-]", "_", name)
+
+    label, before = plain(label), plain(before) if before else before
     tables = {label: (fibers, metrics)}
-    shown = {label: f"`{collection}`"}
+    shown = {label: f"`{literal(collection)}`"}
     if against:
         tables = {before: (previousFibers, previousMetrics), **tables}
-        shown[before] = f"`{against}`"
+        shown[before] = f"`{literal(against)}`"
     report = buildProfileReport(
         tables,
         shown,
-        title,
+        literal(title),
         previous=before if against else None,
         figures={label: _figureUrl("wingExcess", collection, against)},
     )
@@ -456,14 +498,16 @@ class ProfileFigures:
             return None
         if kind == "shapes" and self._readShapes is None:
             return None
-        figure = self._draw(kind, part, collection, previous, fibers, metrics)
-        if figure is None:
+        draw = self._prepare(kind, part, collection, previous, fibers, metrics)
+        if draw is None:
             return None
         from pfs.qa.dashboard.visitResiduals import _RENDER_LOCK
 
+        # Built and saved under the lock every figure of the server is drawn under: matplotlib is not
+        # thread-safe, and this runs on a pool of its own beside the run report's drawing. The reads are done.
         buffer = io.BytesIO()
         with _RENDER_LOCK:
-            figure.savefig(buffer, format="png", dpi=_DPI)
+            draw().savefig(buffer, format="png", dpi=_DPI)
         with self._lock:
             self._cache[key] = buffer.getvalue()
             while len(self._cache) > self._limit:
@@ -489,7 +533,7 @@ class ProfileFigures:
                 self._swaths.popitem(last=False)
         return swaths
 
-    def _draw(
+    def _prepare(
         self,
         kind: str,
         part: str,
@@ -498,7 +542,10 @@ class ProfileFigures:
         fibers: pd.DataFrame,
         metrics: pd.DataFrame,
     ):
-        """Return the figure, or None when its numbers are not in qadb (or the Butler)."""
+        """Read what a figure needs and return the call that draws it, or None when qadb (or the Butler) lacks it.
+
+        The reads happen here, outside the drawing lock; the returned call only draws.
+        """
         from pfs.drp.qa.comparison.calibProfiles import sampleFibers
         from pfs.drp.qa.metrics.fiberProfiles import WING_EXCESS_LIMIT
         from pfs.drp.qa.plotting.fiberProfiles import (
@@ -510,7 +557,7 @@ class ProfileFigures:
 
         if kind == "wingExcess":
             before = self.measured(previous)[0] if previous else None
-            return plotWingExcess(
+            return lambda: plotWingExcess(
                 fibers,
                 before if before is not None and not before.empty else None,
                 title="Wing light above the neighboring fibers",
@@ -532,7 +579,7 @@ class ProfileFigures:
                 int(row.fiberId): f"fiber {int(row.fiberId)} (wing excess {row.wingExcess:.3f})"
                 for row in mine.head(6).itertuples()
             }
-            return plotProfileShapes(
+            return lambda: plotProfileShapes(
                 profiles,
                 sample=sampleFibers([fiberId for fiberId, *_ in profiles], worst),
                 named=named,
@@ -543,12 +590,13 @@ class ProfileFigures:
         if swaths.empty:
             return None
         if kind == "mosaic":
-            return plotStatisticsMosaic(
+            return lambda: plotStatisticsMosaic(
                 swaths, arm=arm, flagged=flagged, title=f"Statistics of each swath, arm {arm}"
             )
         # On the detector's own ranges, for its detail; the mosaic sets it beside the arm's others.
-        return plotStatistics(
-            swaths[swaths["spectrograph"] == int(part[1])],
+        detector = swaths[swaths["spectrograph"] == int(part[1])]
+        return lambda: plotStatistics(
+            detector,
             flagged=flagged,
             title=f"{part}: statistics of each swath",
         )

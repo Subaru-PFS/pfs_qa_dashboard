@@ -112,6 +112,34 @@ class TestMarkdown:
         # Negative control: the separator row of a table is not a row of it, and nothing is left unescaped.
         assert "---" not in page and "2 < 3" not in page
 
+    def testNothingOfALineIsTrusted(self):
+        """A name from the query string or qadb cannot become markup, an attribute or a script address."""
+        attack = '![x](missing"onerror="document.body.dataset.pwned=1)'
+        page = markdownToHtml(
+            f"| candidate | `{attack}` |\n|---|---|\n\n{attack}\n\n[go](javascript:alert(1)) [ok](/run)"
+        )
+        # Inside a code span it is literal text; outside one the quote cannot close the attribute.
+        assert "<code>![x](missing&quot;onerror=&quot;document.body.dataset.pwned=1)</code>" in page
+        assert 'onerror="' not in page and "<img" not in page
+        # Only a path of this site or a web address becomes a link.
+        assert 'href="javascript' not in page and "[go](javascript:alert(1))" in page
+        assert '<a href="/run">ok</a>' in page
+        assert '<a href="https://example.org/a?b=1&amp;c=2">w</a>' in markdownToHtml(
+            "[w](https://example.org/a?b=1&c=2)"
+        )
+        # Negative control: a protocol-relative address is another site's, and stays text.
+        assert "<a" not in markdownToHtml("[w](//example.org/x)")
+
+    def testACollectionNamedToAttackIsShownAsItsName(self):
+        fibers, metrics = _measured("r4", excess={1960: 0.19})
+        attack = 'u/me/![x](missing"onerror="alert(1))`**b**|c'
+        page = buildProfilePage(attack, fibers, metrics, ASIS, *_measured("r4", visit0=149068))
+        body = page.split("<main", 1)[1]
+        assert 'onerror="' not in body and "<strong>b</strong>" not in body
+        # The figures are still asked for, by the name's encoded form.
+        assert re.findall(r'data-figure="([^"]+)"', body) == ["mosaic-r", "statistics-r4"]
+        assert "collection=u%2Fme%2F%21%5Bx%5D" in body
+
 
 class TestRead:
     def testOneCalibrationPerDetectorTheLatestVisits(self, monkeypatch):
@@ -262,6 +290,28 @@ class TestFigures:
         figures.png(NEW, "statistics-r3")
         figures.png(NEW, "mosaic-r")
         assert figures.reads["swaths"] == 1
+
+    def testAFigureIsBuiltUnderTheDrawingLock(self, figures, monkeypatch):
+        """The figure is made, not only saved, while the server's one drawing lock is held; the reads are not."""
+        from pfs.drp.qa.plotting import fiberProfiles as plotting
+        from pfs.qa.dashboard import visitResiduals
+
+        held = {}
+        plot = plotting.plotStatisticsMosaic
+        measured = profileReport.readMeasured
+
+        def building(*args, **kwargs):
+            held["build"] = visitResiduals._RENDER_LOCK.locked()
+            return plot(*args, **kwargs)
+
+        def reading(*args, **kwargs):
+            held["read"] = visitResiduals._RENDER_LOCK.locked()
+            return measured(*args, **kwargs)
+
+        monkeypatch.setattr(plotting, "plotStatisticsMosaic", building)
+        monkeypatch.setattr(profileReport, "readMeasured", reading)
+        assert figures.png(NEW, "mosaic-r").startswith(PNG)
+        assert held == {"read": False, "build": True}
 
     def testShapesComeFromTheButlerReader(self, monkeypatch):
         monkeypatch.setattr(profileReport, "readMeasured", lambda q, c: _measured("r4", excess={1960: 0.19}))
