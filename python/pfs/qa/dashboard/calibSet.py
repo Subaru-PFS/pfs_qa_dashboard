@@ -8,11 +8,14 @@ more than once (the run-start set, a lamp taken again, a later re-set). This mod
 the command agree). Nothing is judged here; the inputs are read from qadb (the measured numbers and
 the normal values) and the opdb (the visit listing, for which visits are a set).
 
-An event's exposures are recipe exposures taken as a set (`calibInputs.recipeSequences`): arcs and traces
-of the recipe's lamps, on the home design, in one of its two camera configurations. Arcs behind the
-black dots, with one fiber group lit or through the engineering fibers are no part of any. The event that
-holds the run's calibration set (`calibInputs.calibrationSet`: the first complete take of the recipe) is
-marked as that; the others were taken after it and are no part of it unless a build names them.
+An event's exposures are recipe exposures (`calibInputs.recipeSequences`): arcs and traces of the
+recipe's lamps, on the home design, in one of its two camera configurations. Arcs behind the black dots,
+with one fiber group lit or through the engineering fibers are no part of any. A run's calibration set
+(`calibInputs.calibrationSet`: the first complete take of the recipe) is one event, its exposures and no
+others, however long passed between its two configurations. The recipe exposures taken as a set besides
+it are split into events where more than `_EVENT_GAP` passes, each said to be before or after the set:
+they are no part of it unless a build names them. A run with no complete take has no set, and its events
+are headed as recipe exposures only.
 
 The go/no-go of an exposure's detector is ``go``, ``no-go`` (leave it out of that exposure's inputs),
 ``missing`` (exposed but not measured — not ingested or not reduced) or ``""`` (not exposed). It rests
@@ -24,6 +27,7 @@ actor loads it, that rule is inert and the rest stand.
 
 import html
 import inspect
+import logging
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -43,9 +47,21 @@ from pfs.drp.qa.comparison.calibInputs import (
     summary,
 )
 from pfs.drp.qa.comparison.classify import classifyVisits
-from pfs.drp.qa.comparison.runs import loadPeriods
+from pfs.drp.qa.comparison.runs import Period, loadPeriods, nightOf
 
-__all__ = ["CalibSet", "calibSetEvents", "renderCalibSet"]
+__all__ = ["KINDS", "CalibSet", "calibSetEvents", "renderCalibSet"]
+
+_log = logging.getLogger(__name__)
+
+#: What an event is to its run's calibration set, and its heading: the set itself, recipe exposures
+#: taken before it (an attempt given up) or after it (a lamp taken again, a later set), or, in a run
+#: with no complete take of the recipe, recipe exposures with no set to tell them by.
+KINDS = {
+    "set": "Calibration set",
+    "before": "Before the set",
+    "after": "Taken after the set",
+    "other": "Recipe exposures",
+}
 
 #: Detector order across a row of the grid: b, r, n, then m (the medium-resolution red arm).
 _ARMS = "brnm"
@@ -68,8 +84,9 @@ _CELL = {"go": ("go", ""), "no-go": ("nogo", "✕"), "missing": ("miss", "·"), 
 class CalibSet:
     """One set-building event: its visits, the go/no-go grid (detectors × visits), and the notes.
 
-    ``isCalibrationSet`` says the event holds the run's calibration set, the first complete take of the
-    recipe: what its calibrations are built from unless a build names other visits.
+    ``kind`` is a key of `KINDS`: ``set`` for the run's calibration set, the first complete take of the
+    recipe and what its calibrations are built from unless a build names other visits. ``shortfalls``
+    are the set's lamps short of the recipe, each ``(configuration, lamp, exposures, nominal)``.
     """
 
     label: str
@@ -77,7 +94,8 @@ class CalibSet:
     visits: pd.DataFrame
     grid: pd.DataFrame
     notes: list[str]
-    isCalibrationSet: bool = False
+    kind: str = "other"
+    shortfalls: tuple[tuple[str, str, int, int], ...] = ()
 
 
 #: Whether this drp_qa's ``detectorTable`` takes ``reductionStats`` (PIPE2D-2016, drp_qa 0.10.0). Before that
@@ -146,13 +164,17 @@ def calibSetEvents(
         The observing runs (`pfs.drp.qa.comparison.runs.loadPeriods`); read from the package by default.
     """
     periods = loadPeriods() if periods is None else periods
-    classified = classifyVisits(listing, list(periods.values()), designNames=_designNames(listing))
+    classified = classifyVisits(listing, _withUnlisted(listing, periods), designNames=_designNames(listing))
     recipe = recipeSequences(classified)
-    recipe = recipe[recipe["cadence"] == "set"]
-    allSet = setVisits(listing, visits=recipe["pfs_visit_id"])
+    # Each run's set by itself: a listing can span two runs, and the first complete take is a run's.
+    sets = {name: calibrationSet(ofPeriod) for name, ofPeriod in classified.groupby("period", sort=False)}
+    inSet = {int(visit): name for name, theSet in sets.items() for visit in theSet["pfs_visit_id"]}
+    # A set's exposures are shown whatever their cadence (a set can hold a one-exposure sequence); of
+    # the others, those taken as a set.
+    shown = recipe[(recipe["cadence"] == "set") | recipe["pfs_visit_id"].isin(list(inSet))]
+    allSet = setVisits(listing, visits=shown["pfs_visit_id"])
     if allSet.empty:
         return []
-    theSet = calibrationSet(classified)
     iq = tables["iqQaMetrics"]
     lines = tables["dmLineResidualMetrics"]
     reduction = _reductionStats(tables)
@@ -160,9 +182,13 @@ def calibSetEvents(
     # so this matches `calib inputs` and avoids judging a degenerate per-event subset. Slice per event.
     species = speciesTable(allSet, lines)
     judged = _judgeSet(allSet, iq, lines, reduction, normalValues)
-    event = _eventKey(allSet["time_exp_start"])
+    periodOfVisit = dict(zip(classified["pfs_visit_id"].astype(int), classified["period"], strict=True))
+    ofSet = allSet["visit"].astype(int).map(inSet)
+    groups = [(("set", name), rows) for name, rows in allSet.groupby(ofSet, sort=False)]
+    others = allSet[ofSet.isna()].sort_values("time_exp_start")
+    groups += [(("gap", key), rows) for key, rows in others.groupby(_eventKey(others["time_exp_start"]))]
     events: list[CalibSet] = []
-    for _, ofEvent in allSet.groupby(event, sort=True):
+    for (how, _), ofEvent in sorted(groups, key=lambda group: group[1]["time_exp_start"].min()):
         ofEvent = ofEvent.sort_values("visit")
         visitSet = set(ofEvent["visit"].astype(int))
         grid = goNoGo(judged[judged["visit"].isin(visitSet)], ofEvent)
@@ -172,13 +198,45 @@ def calibSetEvents(
             ofEvent, judged[judged["visit"].isin(visitSet)], species[species["visit"].isin(visitSet)]
         )
         lamps = ", ".join(dict.fromkeys(ofEvent["lamp"].dropna().astype(str)))
-        isCalibrationSet = bool(visitSet & set(theSet["pfs_visit_id"].astype(int)))
-        if isCalibrationSet:
-            notes = [*_recipeShortfalls(theSet), *notes]
-        events.append(
-            CalibSet(_hst(ofEvent["time_exp_start"].min()), lamps, ofEvent, grid, notes, isCalibrationSet)
-        )
+        theSet = sets.get(periodOfVisit.get(min(visitSet)))
+        kind, shortfalls = _kindOf(how == "set", visitSet, theSet)
+        label = _hst(ofEvent["time_exp_start"].min())
+        events.append(CalibSet(label, lamps, ofEvent, grid, notes, kind, shortfalls))
     return events
+
+
+def _kindOf(isSet: bool, visits: set[int], theSet: pd.DataFrame | None) -> tuple[str, tuple]:
+    """Return an event's kind (`KINDS`) and, for a set, its shortfalls against the recipe."""
+    if isSet:
+        return "set", _recipeShortfalls(theSet)
+    if theSet is None or theSet.empty:
+        return "other", ()
+    return ("before" if max(visits) < int(theSet["pfs_visit_id"].min()) else "after"), ()
+
+
+def _withUnlisted(listing: pd.DataFrame, periods: Mapping[str, Any]) -> list:
+    """Return the periods, with one for the listing's own nights where the run table has none.
+
+    A visit outside every period is not classified as a calibration exposure, so a run not yet in
+    drp_qa's run table would have no events. The period made here covers the listing and goes first,
+    so that a listed period still names its own visits.
+    """
+    known = list(periods.values())
+    times = pd.to_datetime(listing["time_exp_start"]).dropna()
+    if times.empty:
+        return known
+    inside = pd.Series(False, index=times.index)
+    for period in known:
+        inside |= (times >= period.start) & (times < period.end)
+    if inside.all():
+        return known
+    nights = nightOf(times[~inside])
+    first, last = min(nights), max(nights)
+    _log.warning(
+        "Visits of %s to %s are in no period of drp_qa's run table; taking them for one run", first, last
+    )
+    unlisted = Period(name="unlisted", run="unlisted", firstNight=first, lastNight=last)
+    return [unlisted, *known]
 
 
 def _designNames(listing: pd.DataFrame) -> pd.Series | None:
@@ -189,16 +247,26 @@ def _designNames(listing: pd.DataFrame) -> pd.Series | None:
     return named.set_index("pfs_design_id")["design_name"]
 
 
-def _recipeShortfalls(theSet: pd.DataFrame) -> list[str]:
-    """Return a line per configuration whose set is short of the recipe: no exposure, or fewer than it takes."""
+def _recipeShortfalls(theSet: pd.DataFrame) -> tuple[tuple[str, str, int, int], ...]:
+    """Return the set's lamps short of the recipe: ``(configuration, lamp, exposures, nominal)`` each."""
+    counts = recipeCounts(theSet)
+    short = counts[counts["exposures"] < counts["nominal"]]
+    return tuple(
+        (str(r.configuration), str(r.lamp), int(r.exposures), int(r.nominal)) for r in short.itertuples()
+    )
+
+
+def _shortfallLines(shortfalls: tuple[tuple[str, str, int, int], ...]) -> list[str]:
+    """Return a line per configuration short of the recipe: none of its exposures, or fewer than it takes."""
+    byConfiguration: dict[str, list[tuple[str, int, int]]] = {}
+    for configuration, lamp, exposures, nominal in shortfalls:
+        byConfiguration.setdefault(configuration, []).append((lamp, exposures, nominal))
     lines = []
-    for configuration, table in recipeCounts(theSet).groupby("configuration", sort=False):
-        if not table["exposures"].any():
+    for configuration, lamps in byConfiguration.items():
+        if not any(exposures for _, exposures, _ in lamps):
             lines.append(f"No {configuration} exposures in the set.")
-            continue
-        short = table[table["exposures"] < table["nominal"]]
-        if not short.empty:
-            listed = ", ".join(f"{r.lamp} {r.exposures} of {r.nominal}" for r in short.itertuples())
+        else:
+            listed = ", ".join(f"{lamp} {exposures} of {nominal}" for lamp, exposures, nominal in lamps)
             lines.append(f"Fewer exposures than the recipe takes ({configuration}): {listed}.")
     return lines
 
@@ -239,7 +307,10 @@ def _renderEvent(event: CalibSet) -> str:
             f'<tr><th scope="row"><a href="/visit/{int(visit)}">{int(visit)}</a></th>'
             f"<td class='l'>{label}</td>{''.join(cells)}</tr>"
         )
-    notes = "".join(f"<li>{_noteHtml(line)}</li>" for line in event.notes)
+    notes = "".join(
+        f"<li data-note='recipe'>{html.escape(line)}</li>" for line in _shortfallLines(event.shortfalls)
+    )
+    notes += "".join(f"<li>{_noteHtml(line)}</li>" for line in event.notes)
     flat = grid.to_numpy().astype(str)
     nogo = int((flat == "no-go").sum())
     measured = int((flat == "go").sum()) + nogo
@@ -251,14 +322,12 @@ def _renderEvent(event: CalibSet) -> str:
         state = '<span class="setstate">all go</span>'
     # Open an event with something to act on (a no-go); collapse the rest so the section stays short.
     count = len(event.visits)
-    kind = "Calibration set" if event.isCalibrationSet else "Taken after the set"
     heading = (
-        f"{kind} — {html.escape(event.label)} HST · {count} visit{'' if count == 1 else 's'} · "
+        f"{KINDS[event.kind]} — {html.escape(event.label)} HST · {count} visit{'' if count == 1 else 's'} · "
         f"{html.escape(event.lamps)} · {state}"
     )
-    which = "set" if event.isCalibrationSet else "after"
     return (
-        f'<details class="setevent" data-event="{which}"{" open" if nogo else ""}>\n'
+        f'<details class="setevent" data-event="{event.kind}"{" open" if nogo else ""}>\n'
         f"  <summary>{heading}</summary>\n"
         "  <div class='tablewrap tall'><table class='setgrid'><thead><tr>"
         "<th scope='col'>Visit</th><th scope='col' class='l'>Exposure</th>"
@@ -279,7 +348,7 @@ def renderCalibSet(events: list[CalibSet]) -> str:
         '  <details class="block">\n'
         "    <summary><h2>Calibration set: go/no-go per detector</h2></summary>\n"
         "    <p>The run's calibration set (its first complete take of the calibration recipe, on the home "
-        "design) and each later take of recipe exposures, judged per detector image, reusing "
+        "design) and the recipe exposures taken as a set before or after it, judged per detector image, reusing "
         "<code>calib inputs</code>. A green cell is go, a red cell a detector to leave out of that exposure's "
         "inputs, a dot exposed but not measured, blank not exposed. The gate rule needs the collection's normal "
         "values and the reserved-RMS rule needs <code>reductionStats</code>, so a sparse run shows mostly go "
