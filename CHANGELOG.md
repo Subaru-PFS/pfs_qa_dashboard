@@ -12,8 +12,8 @@ or the Python API.
 
 ### Changed
 
-- **The fiber-profile pages name `drpQa.py calib profiles measure`** (PIPE2D-2052) — drp_qa renamed the step
-  from `run`.
+- **The fiber-profile pages name `drpQa.py calib fiberProfiles measure`** (PIPE2D-2052) — drp_qa 0.26.0 renamed
+  `calib profiles run`.
 
 ## [0.22.0] - 2026-12-02
 

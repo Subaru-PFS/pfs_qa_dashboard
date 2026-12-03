@@ -3,7 +3,7 @@
 Every exposure of a run is extracted with the profiles of one ``fiberProfiles`` calibration. Which one
 comes from the Butler: the calibration the collection resolves for the run's latest visit, per detector
 (a lookup the server passes in; without ``--butler`` there is no section). What it measures comes from
-qadb, where drp_qa's ``drpQa.py calib profiles`` loaded it when the calibration was built, under the
+qadb, where drp_qa's ``drpQa.py calib fiberProfiles`` loaded it when the calibration was built, under the
 collection it was measured into. This module reads the latest measurement of each calibration in use
 (`readInUse`) and renders the section (`renderProfiles`): drp_qa's
 `pfs.drp.qa.plotting.fiberProfiles.plotWingExcess`, every fiber's wing light above its slit neighbors,
@@ -205,7 +205,7 @@ def renderProfiles(calibrations: pd.DataFrame, fibers: pd.DataFrame) -> str:
         )
     never = (
         " A calibration that is in use and was never measured has no figure: measure it with"
-        " <code>drpQa.py calib profiles measure</code>."
+        " <code>drpQa.py calib fiberProfiles measure</code>."
         if unmeasured
         else ""
     )
