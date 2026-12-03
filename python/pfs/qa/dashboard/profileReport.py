@@ -1,6 +1,6 @@
 """The report on a ``fiberProfiles`` calibration, from what was measured of it when it was built.
 
-A calibration is measured once, before it is certified: ``drpQa.py calib profiles run`` runs drp_qa's
+A calibration is measured once, before it is certified: ``drpQa.py calib profiles measure`` runs drp_qa's
 ``fiberProfilesQa`` on it and loads the numbers into qadb under the collection it was measured into.
 This module lists those collections (`listMeasured`, the page at ``/profiles``) and reports on one
 (`buildProfilePage`, ``/profiles?collection=...``), optionally against another, the calibration in
@@ -239,7 +239,7 @@ def buildProfileIndex(listing: pd.DataFrame) -> str:
     -------
     `str`
         A stand-alone HTML document: a row per collection, linking to its report, with a form to set
-        one against another. A candidate (``<prefix>/candidate``, as ``drpQa.py calib profiles run``
+        one against another. A candidate (``<prefix>/candidate``, as ``drpQa.py calib profiles measure``
         names it) links to its report set against what was measured beside it: ``<prefix>/previous``,
         or else ``<prefix>/inForce``.
     """
@@ -284,7 +284,7 @@ def buildProfileIndex(listing: pd.DataFrame) -> str:
     body = (
         '<main class="profiles">\n<header><h1>Fiber profiles: calibrations measured</h1>'
         '<p class="sub">Each <code>fiberProfiles</code> calibration measured when it was built'
-        " (<code>drpQa.py calib profiles run</code>), by the collection it was measured into.</p></header>\n"
+        " (<code>drpQa.py calib profiles measure</code>), by the collection it was measured into.</p></header>\n"
         '<nav class="profilenav"><a href="/">night</a><a href="/run">run report</a></nav>\n'
         f"{table}\n{compare}\n</main>"
     )

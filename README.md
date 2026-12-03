@@ -38,7 +38,7 @@ three share one stylesheet (`data/theme.css`). A visit takes the worst verdict a
   through the engineering fibers (`pfs.qa.dashboard.calibSet`).
 
 - **The fiber-profiles calibration reports** (`/profiles`) — a `fiberProfiles` calibration is measured once, when
-  it is built (`drpQa.py calib profiles run`, which loads it into qadb under the collection it was measured
+  it is built (`drpQa.py calib profiles measure`, which loads it into qadb under the collection it was measured
   into: `<prefix>/candidate`, and `<prefix>/inForce` for the calibration in force). `/profiles` lists those
   collections; `/profiles?collection=<name>` reports on one, and with `&previous=<name>` sets it against
   another. The list links a candidate to its report set against what was measured beside it

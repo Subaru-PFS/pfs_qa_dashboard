@@ -205,7 +205,7 @@ def renderProfiles(calibrations: pd.DataFrame, fibers: pd.DataFrame) -> str:
         )
     never = (
         " A calibration that is in use and was never measured has no figure: measure it with"
-        " <code>drpQa.py calib profiles run</code>."
+        " <code>drpQa.py calib profiles measure</code>."
         if unmeasured
         else ""
     )
