@@ -123,7 +123,7 @@ python bin/qaDashboard.py report --snapshot <dir> --out <dir>
 
 `report` writes the run report alone and fetches nothing (no live script). A snapshot keeps the gate's verdicts
 (`qaGate.parquet`); one written before the dashboard read the gate is refused — write it again. A run judged after
-the fact is loaded into a qadb first (drp_qa's `bin.src/loadQadb.py`; a local copy will do). The report is made
+the fact is loaded into a qadb first (drp_qa's `drpQa.py load`; a local copy will do). The report is made
 for any collection in qadb: the live one (`qaActor/reductions`) or a redone run's.
 
 ## Developing the pages

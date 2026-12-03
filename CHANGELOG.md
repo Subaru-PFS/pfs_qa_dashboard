@@ -13,7 +13,8 @@ or the Python API.
 ### Changed
 
 - **The fiber-profile pages name `drpQa.py calib fiberProfiles measure`** (PIPE2D-2052) — drp_qa 0.26.0 renamed
-  `calib profiles run`.
+  `calib profiles run`. The README and `qadbSource` name `drpQa.py load` where they named `loadQadb.py`,
+  which drp_qa removed in 0.5.0.
 
 ## [0.22.0] - 2026-12-02
 

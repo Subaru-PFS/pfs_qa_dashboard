@@ -3,7 +3,7 @@
 During a run qaActor loads every visit it judges into qadb, and
 `pfs.drp.qa.qadb.reader.readQadb` reads them back in the Butler tables' shapes.
 A run judged after the fact is loaded into a qadb the same way (drp_qa's
-``bin.src/loadQadb.py``). `writeSnapshot` saves a read to parquet and
+``drpQa.py load``). `writeSnapshot` saves a read to parquet and
 `readSnapshot` returns it.
 """
 
